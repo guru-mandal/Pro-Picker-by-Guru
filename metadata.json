@@ -1,0 +1,6 @@
+{
+  "name": "Pro Picker",
+  "description": "100% offline-capable warehouse picking, Location QR, EAN barcode, camera OCR, voice location, and bulk container QR application.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

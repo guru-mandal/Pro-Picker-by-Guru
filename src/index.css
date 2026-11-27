@@ -1,0 +1,73 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  html, body {
+    font-family: var(--font-sans);
+    background-color: #EBF5FF;
+    color: #0F172A;
+    overscroll-behavior-y: contain;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  code, pre, .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Touch-friendly slim scrollbar for Location Selector columns */
+.picker-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #BAE6FD transparent;
+  -webkit-overflow-scrolling: touch;
+}
+
+.picker-scroll::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+.picker-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.picker-scroll::-webkit-scrollbar-thumb {
+  background-color: #BAE6FD;
+  border-radius: 9999px;
+}
+
+/* Safe area padding for Android/iOS bottom bars */
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+
+  body {
+    background: #FFFFFF !important;
+  }
+
+  .print-grid {
+    display: grid !important;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    gap: 12px !important;
+  }
+
+  .print-card {
+    break-inside: avoid;
+    page-break-inside: avoid;
+    border: 1px solid #CBD5E1 !important;
+  }
+}

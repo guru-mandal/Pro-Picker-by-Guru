@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <title>Pro Picker</title>
+    <meta name="description" content="100% offline-capable warehouse picking, Location QR, EAN barcode, camera OCR, voice location, and bulk container QR application." />
+    <meta property="og:title" content="Pro Picker" />
+    <meta property="og:description" content="100% offline-capable warehouse picking, Location QR, EAN barcode, camera OCR, voice location, and bulk container QR application." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#0077FF" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Pro Picker" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script>
+      (function () {
+        var VERSION_KEY = 'pro_picker_ui_cache_v';
+        var CURRENT_VERSION = '2026-sky-blue-v1';
+        var RELOAD_GUARD = 'pro_picker_sw_reloaded_v1';
+        var isViteDev = !!document.querySelector('script[src*="/@vite/client"]');
+        var needsMigration = false;
+        try {
+          needsMigration = localStorage.getItem(VERSION_KEY) !== CURRENT_VERSION;
+        } catch (e) {
+          needsMigration = true;
+        }
+        if (!isViteDev && !needsMigration) return;
+
+        var clearedAnything = false;
+        var tasks = [];
+        if ('serviceWorker' in navigator) {
+          tasks.push(
+            navigator.serviceWorker
+              .getRegistrations()
+              .then(function (regs) {
+                if (regs && regs.length > 0) {
+                  clearedAnything = true;
+                  return Promise.all(
+                    regs.map(function (reg) {
+                      return reg.unregister();
+                    })
+                  );
+                }
+              })
+              .catch(function () {})
+          );
+        }
+        if ('caches' in window) {
+          tasks.push(
+            caches
+              .keys()
+              .then(function (keys) {
+                if (keys && keys.length > 0) {
+                  clearedAnything = true;
+                  return Promise.all(
+                    keys.map(function (k) {
+                      return caches.delete(k);
+                    })
+                  );
+                }
+              })
+              .catch(function () {})
+          );
+        }
+        if (tasks.length === 0) return;
+
+        Promise.all(tasks).then(function () {
+          try {
+            localStorage.setItem(VERSION_KEY, CURRENT_VERSION);
+          } catch (e) {}
+          if (clearedAnything) {
+            var alreadyReloaded = false;
+            try {
+              alreadyReloaded = sessionStorage.getItem(RELOAD_GUARD) === '1';
+              sessionStorage.setItem(RELOAD_GUARD, '1');
+            } catch (e) {}
+            if (!alreadyReloaded) {
+              window.location.reload();
+            }
+          }
+        });
+      })();
+    </script>
+  </head>
+  <body class="bg-[#EBF5FF] text-slate-900 antialiased selection:bg-sky-100 selection:text-sky-950">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

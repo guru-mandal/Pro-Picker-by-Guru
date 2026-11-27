@@ -1,0 +1,220 @@
+name: Build Pro Picker Android APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    name: Build Pro Picker Debug APK
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install dependencies and build web bundle
+        run: npm install --legacy-peer-deps && npm run build
+
+      - name: Add and sync Capacitor Android project
+        run: npx cap add android || true && npx cap sync android
+
+      - name: Inject required Android permissions into AndroidManifest.xml
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          for PERM in \
+            'android.permission.CAMERA' \
+            'android.permission.RECORD_AUDIO' \
+            'android.permission.MODIFY_AUDIO_SETTINGS' \
+            'android.permission.INTERNET'; do
+            if ! grep -q "$PERM" "$MANIFEST"; then
+              sed -i "s|<application|    <uses-permission android:name=\"$PERM\" />\n    <application|" "$MANIFEST"
+            fi
+          done
+          cat "$MANIFEST"
+
+      - name: Configure MainActivity WebView audio/camera permission bridge
+        run: |
+          MAIN_ACTIVITY="android/app/src/main/java/com/mandal/propicker/MainActivity.java"
+          mkdir -p "$(dirname "$MAIN_ACTIVITY")"
+          cat << 'EOF' > "$MAIN_ACTIVITY"
+          package com.mandal.propicker;
+
+          import android.Manifest;
+          import android.content.pm.PackageManager;
+          import android.os.Bundle;
+          import android.webkit.PermissionRequest;
+          import androidx.core.app.ActivityCompat;
+          import androidx.core.content.ContextCompat;
+          import com.getcapacitor.BridgeActivity;
+          import com.getcapacitor.BridgeWebChromeClient;
+          import java.util.ArrayList;
+          import java.util.List;
+
+          public class MainActivity extends BridgeActivity {
+              private static final int WEBVIEW_PERMISSION_REQUEST_CODE = 1001;
+              private PermissionRequest pendingPermissionRequest;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  if (getBridge() != null && getBridge().getWebView() != null) {
+                      getBridge().getWebView().setWebChromeClient(new BridgeWebChromeClient(getBridge()) {
+                          @Override
+                          public void onPermissionRequest(final PermissionRequest request) {
+                              runOnUiThread(() -> {
+                                  String[] resources = request.getResources();
+                                  List<String> missingPermissions = new ArrayList<>();
+
+                                  for (String resource : resources) {
+                                      if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)) {
+                                          if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.RECORD_AUDIO)
+                                                  != PackageManager.PERMISSION_GRANTED) {
+                                              missingPermissions.add(Manifest.permission.RECORD_AUDIO);
+                                          }
+                                      } else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)) {
+                                          if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.CAMERA)
+                                                  != PackageManager.PERMISSION_GRANTED) {
+                                              missingPermissions.add(Manifest.permission.CAMERA);
+                                          }
+                                      }
+                                  }
+
+                                  if (missingPermissions.isEmpty()) {
+                                      request.grant(resources);
+                                  } else {
+                                      if (pendingPermissionRequest != null) {
+                                          pendingPermissionRequest.deny();
+                                      }
+                                      pendingPermissionRequest = request;
+                                      ActivityCompat.requestPermissions(
+                                          MainActivity.this,
+                                          missingPermissions.toArray(new String[0]),
+                                          WEBVIEW_PERMISSION_REQUEST_CODE
+                                      );
+                                  }
+                              });
+                          }
+                      });
+                  }
+              }
+
+              @Override
+              public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+                  super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+                  if (requestCode == WEBVIEW_PERMISSION_REQUEST_CODE && pendingPermissionRequest != null) {
+                      final PermissionRequest request = pendingPermissionRequest;
+                      pendingPermissionRequest = null;
+
+                      runOnUiThread(() -> {
+                          List<String> grantedResources = new ArrayList<>();
+                          for (String resource : request.getResources()) {
+                              if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)) {
+                                  if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.RECORD_AUDIO)
+                                          == PackageManager.PERMISSION_GRANTED) {
+                                      grantedResources.add(resource);
+                                  }
+                              } else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)) {
+                                  if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.CAMERA)
+                                          == PackageManager.PERMISSION_GRANTED) {
+                                      grantedResources.add(resource);
+                                  }
+                              } else {
+                                  grantedResources.add(resource);
+                              }
+                          }
+
+                          if (!grantedResources.isEmpty()) {
+                              request.grant(grantedResources.toArray(new String[0]));
+                          } else {
+                              request.deny();
+                          }
+                      });
+                  }
+              }
+          }
+          EOF
+          cat "$MAIN_ACTIVITY"
+
+      - name: Apply Pro Picker launcher icons
+        run: |
+          for DIR in android/app/src/main/res/mipmap-*; do
+            if [ -d "$DIR" ]; then
+              cp public/pwa-512x512.png "$DIR/ic_launcher.png" || true
+              cp public/pwa-maskable-512x512.png "$DIR/ic_launcher_round.png" || true
+              cp public/pwa-maskable-512x512.png "$DIR/ic_launcher_foreground.png" || true
+            fi
+          done
+
+      - name: Read app version from package.json
+        id: pkg
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          VERSION_CODE=$(node -p "const [maj=1,min=0,pat=0]=require('./package.json').version.split('.').map(Number); maj*10000+min*100+pat")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "APP_VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+
+      - name: Sync Android versionName and versionCode with package.json
+        run: |
+          GRADLE_FILE="android/app/build.gradle"
+          if [ -f "$GRADLE_FILE" ]; then
+            sed -i "s/versionName \".*\"/versionName \"${APP_VERSION}\"/" "$GRADLE_FILE"
+            sed -i "s/versionCode [0-9]\+/versionCode ${APP_VERSION_CODE}/" "$GRADLE_FILE"
+          fi
+
+      - name: Cache deterministic Android debug keystore
+        id: cache-keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: pro-picker-debug-keystore-v1
+
+      - name: Generate deterministic Android debug keystore
+        if: steps.cache-keystore.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.android
+          if [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkeypair -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Build Android Debug APK
+        run: cd android && chmod +x gradlew && ./gradlew assembleDebug
+
+      - name: Copy versioned APK file
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk "Pro-Picker-v${APP_VERSION}.apk"
+
+      - name: Upload Pro-Picker-APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Pro-Picker-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Publish GitHub Release with APK
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.pkg.outputs.version }}
+          name: Pro Picker v${{ steps.pkg.outputs.version }}
+          generate_release_notes: true
+          files: Pro-Picker-v${{ steps.pkg.outputs.version }}.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

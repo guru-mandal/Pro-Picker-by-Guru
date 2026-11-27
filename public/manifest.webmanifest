@@ -1,0 +1,32 @@
+{
+  "id": "/",
+  "name": "Pro Picker",
+  "short_name": "Pro Picker",
+  "description": "100% offline-capable warehouse picking, Location QR, EAN barcode, camera OCR, and container QR tool.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#064E3B",
+  "background_color": "#F2F7F5",
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
