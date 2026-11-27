@@ -365,8 +365,9 @@ export default function App() {
 
               <PWAInstallButton variant="menu" onAction={() => setMenuOpen(false)} />
 
-              <div className="mt-1 border-t border-sky-100 px-3.5 pt-2 pb-1 text-center text-[11px] font-medium text-slate-400">
-                Built by Guru
+              <div className="mt-1 border-t border-sky-100 px-3.5 pt-2 pb-1.5 text-center text-[11px] font-medium text-[#22c55e] leading-relaxed">
+                <p>Made with ❤️ by Guru</p>
+                <p>© 2026 Pro Picker. All Rights Reserved.</p>
               </div>
             </div>
           )}
@@ -482,11 +483,6 @@ export default function App() {
             />
           )}
         </div>
-
-        {/* Bottom Branding Footer */}
-        <footer className="mt-auto pt-2 pb-3 text-center text-xs font-medium text-sky-700/75 tracking-wide no-print">
-          By Guru
-        </footer>
       </main>
 
       {/* Offline-Safe GitHub Releases Update Checker */}

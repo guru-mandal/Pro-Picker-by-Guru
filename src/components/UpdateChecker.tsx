@@ -10,8 +10,8 @@ import {
 } from 'lucide-react';
 
 // Maintainable GitHub Release & Version Configuration
-export const APP_VERSION = '1.1.0';
-export const APP_VERSION_CODE = 10100;
+export const APP_VERSION = '1.1.1';
+export const APP_VERSION_CODE = 10101;
 export const APP_PACKAGE_ID = 'com.mandal.smartpicker';
 
 export const GITHUB_REPO_SLUG =
