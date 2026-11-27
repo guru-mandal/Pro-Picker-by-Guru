@@ -1,13 +1,31 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle, ArrowUpRight, Mic, MicOff, Send } from 'lucide-react';
-import type { WarehouseLocation } from '../types';
-import { formatLocation, parseVoiceLocation } from '../utils/warehouseRules';
+import {
+  AlertCircle,
+  ArrowUpRight,
+  Check,
+  CheckCircle2,
+  Download,
+  Mic,
+  MicOff,
+  Send,
+} from 'lucide-react';
+import { getProductBySkuEan, searchProductsLocal } from '../db/localDb';
+import type { ProductRecord, WarehouseLocation } from '../types';
+import {
+  formatLocation,
+  parseVoiceLocation,
+  parseVoiceSkuOrEan,
+} from '../utils/warehouseRules';
+import { downloadBarcodePng, downloadQRCodePng } from '../utils/downloadImage';
+import { BarcodeDisplay } from './BarcodeDisplay';
 import { QRCodeDisplay } from './QRCodeDisplay';
 
 interface VoiceQRScannerProps {
   currentLocation: WarehouseLocation;
   onDetectedLocation: (loc: WarehouseLocation) => void;
   onOpenLocation: (loc: WarehouseLocation) => void;
+  onDetectedSkuEan?: (code: string, description?: string) => void;
+  onOpenEan?: (code: string) => void;
 }
 
 interface SpeechRecognitionAlternativeLike {
@@ -35,33 +53,94 @@ interface SpeechRecognitionInstance {
   onend: (() => void) | null;
 }
 
-const SAMPLE_COMMANDS = ['A 02 G 2', 'B 14 C 3', 'E 20 H 1', 'X 10 D 2'];
+type VoiceResultState =
+  | { kind: 'location'; location: WarehouseLocation }
+  | {
+      kind: 'sku-ean';
+      code: string;
+      product: ProductRecord | null;
+      suggestions: ProductRecord[];
+    };
+
+const SAMPLE_COMMANDS = ['A 02 G 2', 'M 01 A 1', 'SKU 1001', '8901234567890'];
 
 export const VoiceQRScanner: React.FC<VoiceQRScannerProps> = ({
   currentLocation,
   onDetectedLocation,
   onOpenLocation,
+  onDetectedSkuEan,
+  onOpenEan,
 }) => {
   const [listening, setListening] = useState(false);
   const [transcript, setTranscript] = useState('');
   const [manualPhrase, setManualPhrase] = useState('');
-  const [matchedLocation, setMatchedLocation] = useState<WarehouseLocation>(currentLocation);
+  const [result, setResult] = useState<VoiceResultState>({
+    kind: 'location',
+    location: currentLocation,
+  });
   const [error, setError] = useState<string | null>(null);
+  const [downloaded, setDownloaded] = useState(false);
 
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const micPermissionGrantedRef = useRef(false);
   const requestingPermissionRef = useRef(false);
 
-  const handleEvaluatePhrase = (phrase: string) => {
-    setTranscript(phrase);
+  const handleEvaluatePhrase = async (phrase: string) => {
+    const cleaned = phrase.trim();
+    setTranscript(cleaned);
     setError(null);
-    const parsed = parseVoiceLocation(phrase);
-    if (!parsed.valid) {
-      setError(parsed.error);
+    if (!cleaned) return;
+
+    const startsWithSkuKeyword = /^(sku|ean|barcode|bar\s+code)\b/i.test(cleaned);
+
+    // 1. Existing warehouse location recognition (preserved unless explicitly prefixed with SKU/EAN)
+    if (!startsWithSkuKeyword) {
+      const parsedLoc = parseVoiceLocation(cleaned);
+      if (parsedLoc.valid) {
+        setResult({ kind: 'location', location: parsedLoc.location });
+        onDetectedLocation(parsedLoc.location);
+        return;
+      }
+    }
+
+    // 2. SKU / EAN voice code extraction (preserves leading zeros & exact characters)
+    const parsedSku = parseVoiceSkuOrEan(cleaned);
+    if (parsedSku) {
+      const exactCode = parsedSku.code;
+      const exactProduct = await getProductBySkuEan(exactCode);
+      const searchRes = await searchProductsLocal(exactCode, 6);
+      const matchedProduct = exactProduct || searchRes.exact || null;
+      const finalCode = matchedProduct ? matchedProduct.skuEan : exactCode;
+      const suggestions = searchRes.matches.filter((m) => m.skuEan !== finalCode);
+
+      setResult({
+        kind: 'sku-ean',
+        code: finalCode,
+        product: matchedProduct,
+        suggestions,
+      });
+      onDetectedSkuEan?.(finalCode, matchedProduct?.description);
       return;
     }
-    setMatchedLocation(parsed.location);
-    onDetectedLocation(parsed.location);
+
+    // 3. Fallback: match spoken product name or partial SKU directly in IndexedDB
+    const dbFallback = await searchProductsLocal(cleaned, 6);
+    if (dbFallback.exact || dbFallback.matches.length > 0) {
+      const top = dbFallback.exact || dbFallback.matches[0];
+      const suggestions = dbFallback.matches.filter((m) => m.skuEan !== top.skuEan);
+      setResult({
+        kind: 'sku-ean',
+        code: top.skuEan,
+        product: top,
+        suggestions,
+      });
+      onDetectedSkuEan?.(top.skuEan, top.description);
+      return;
+    }
+
+    setError(
+      `Could not match a location, SKU, or EAN code from "${cleaned}". Say a location (e.g. "A 02 G 2") or SKU/EAN digits (e.g. "SKU 00123").`
+    );
   };
 
   useEffect(() => {
@@ -81,7 +160,6 @@ export const VoiceQRScanner: React.FC<VoiceQRScannerProps> = ({
       return true;
     }
 
-    // Check Permissions API if supported to skip redundant stream open when already granted
     if (navigator.permissions && typeof navigator.permissions.query === 'function') {
       try {
         const status = await navigator.permissions.query({
@@ -99,7 +177,6 @@ export const VoiceQRScanner: React.FC<VoiceQRScannerProps> = ({
     if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function') {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        // Immediately stop audio tracks so SpeechRecognition can acquire the mic cleanly
         stream.getTracks().forEach((track) => track.stop());
         micPermissionGrantedRef.current = true;
         return true;
@@ -143,7 +220,6 @@ export const VoiceQRScanner: React.FC<VoiceQRScannerProps> = ({
 
     try {
       const rec = new SpeechRec();
-      // en-IN recognizes English, Hinglish, and Hindi phonetic location words under the hood
       rec.lang = 'en-IN';
       rec.interimResults = true;
       rec.continuous = false;
@@ -159,7 +235,7 @@ export const VoiceQRScanner: React.FC<VoiceQRScannerProps> = ({
         const cleaned = latest.trim();
         setTranscript(cleaned);
         if (isFinal && cleaned) {
-          handleEvaluatePhrase(cleaned);
+          void handleEvaluatePhrase(cleaned);
         }
       };
 
@@ -189,41 +265,165 @@ export const VoiceQRScanner: React.FC<VoiceQRScannerProps> = ({
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualPhrase.trim()) return;
-    handleEvaluatePhrase(manualPhrase.trim());
+    void handleEvaluatePhrase(manualPhrase.trim());
   };
 
-  const formatted = formatLocation(matchedLocation);
+  const handleDownloadResult = async () => {
+    let ok = false;
+    if (result.kind === 'location') {
+      ok = await downloadQRCodePng(formatLocation(result.location), undefined, 'ProPicker-Voice');
+    } else {
+      ok = downloadBarcodePng(result.code, result.product?.description, 'ProPicker-SKU');
+    }
+    if (ok) {
+      setDownloaded(true);
+      window.setTimeout(() => setDownloaded(false), 1600);
+    }
+  };
+
+  const handleSelectSuggestion = (prod: ProductRecord) => {
+    setResult((prev) =>
+      prev.kind === 'sku-ean'
+        ? {
+            kind: 'sku-ean',
+            code: prod.skuEan,
+            product: prod,
+            suggestions: prev.suggestions.filter((s) => s.skuEan !== prod.skuEan),
+          }
+        : prev
+    );
+    onDetectedSkuEan?.(prod.skuEan, prod.description);
+  };
 
   return (
     <div className="mx-auto w-full max-w-3xl px-3 sm:px-5 py-3 flex flex-col gap-3">
-      {/* Top: Generated Location QR Result */}
+      {/* Top: Generated Location QR OR Matched SKU/EAN Barcode & Product Info */}
       <section className="rounded-2xl bg-white/95 backdrop-blur-md border border-sky-100 shadow-[0_8px_24px_rgba(14,165,233,0.08)] p-4 sm:p-5 flex flex-col items-center text-center">
-        <div className="relative rounded-xl border border-sky-100 bg-white p-1.5 shadow-[0_4px_14px_rgba(14,165,233,0.08)]">
-          <span aria-hidden="true" className="pointer-events-none absolute -top-0.5 -left-0.5 h-3.5 w-3.5 rounded-tl-lg border-t-2 border-l-2 border-[#00B4DB]" />
-          <span aria-hidden="true" className="pointer-events-none absolute -top-0.5 -right-0.5 h-3.5 w-3.5 rounded-tr-lg border-t-2 border-r-2 border-[#0066FF]" />
-          <span aria-hidden="true" className="pointer-events-none absolute -bottom-0.5 -left-0.5 h-3.5 w-3.5 rounded-bl-lg border-b-2 border-l-2 border-[#00B4DB]" />
-          <span aria-hidden="true" className="pointer-events-none absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 rounded-br-lg border-b-2 border-r-2 border-[#0066FF]" />
-          <QRCodeDisplay value={formatted} size={156} />
-        </div>
-        <div className="mt-2 font-mono text-2xl font-bold tracking-wider text-slate-900">
-          {formatted}
-        </div>
-        {transcript && (
-          <p className="mt-1 text-xs text-slate-500">
-            Heard: <span className="font-medium text-slate-800">&ldquo;{transcript}&rdquo;</span>
-          </p>
+        {result.kind === 'location' ? (
+          <>
+            <div className="relative rounded-xl border border-sky-100 bg-white p-1.5 shadow-[0_4px_14px_rgba(14,165,233,0.08)]">
+              <span aria-hidden="true" className="pointer-events-none absolute -top-0.5 -left-0.5 h-3.5 w-3.5 rounded-tl-lg border-t-2 border-l-2 border-[#00B4DB]" />
+              <span aria-hidden="true" className="pointer-events-none absolute -top-0.5 -right-0.5 h-3.5 w-3.5 rounded-tr-lg border-t-2 border-r-2 border-[#0066FF]" />
+              <span aria-hidden="true" className="pointer-events-none absolute -bottom-0.5 -left-0.5 h-3.5 w-3.5 rounded-bl-lg border-b-2 border-l-2 border-[#00B4DB]" />
+              <span aria-hidden="true" className="pointer-events-none absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 rounded-br-lg border-b-2 border-r-2 border-[#0066FF]" />
+              <QRCodeDisplay value={formatLocation(result.location)} size={156} />
+            </div>
+            <div className="mt-2 font-mono text-2xl font-bold tracking-wider text-slate-900 select-all">
+              {formatLocation(result.location)}
+            </div>
+            {transcript && (
+              <p className="mt-1 text-xs text-slate-500">
+                Heard: <span className="font-medium text-slate-800">&ldquo;{transcript}&rdquo;</span>
+              </p>
+            )}
+            <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => onOpenLocation(result.location)}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0077FF] hover:text-[#0055CC] min-h-[36px] px-2.5"
+              >
+                Open in Location QR
+                <ArrowUpRight className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDownloadResult()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-sky-200 bg-white hover:bg-sky-50 text-[#0077FF] text-xs font-semibold px-3 py-1.5 min-h-[36px]"
+              >
+                {downloaded ? <Check className="h-3.5 w-3.5" /> : <Download className="h-3.5 w-3.5" />}
+                <span>{downloaded ? 'Downloaded' : 'Download'}</span>
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="w-full max-w-sm rounded-xl border border-sky-100 bg-white p-2.5 shadow-[0_4px_14px_rgba(14,165,233,0.08)]">
+              <BarcodeDisplay value={result.code} height={74} displayValue={true} />
+            </div>
+
+            {result.product ? (
+              <div className="mt-3 max-w-md space-y-1">
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0077FF]">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>SKU / EAN Match</span>
+                </div>
+                <p className="text-base font-semibold text-slate-900 leading-snug">
+                  {result.product.description || result.product.skuEan}
+                </p>
+                <p className="font-mono text-sm font-bold text-slate-800 select-all">
+                  {result.product.skuEan}
+                </p>
+              </div>
+            ) : (
+              <div className="mt-3 space-y-0.5">
+                <p className="font-mono text-lg font-bold text-slate-900 select-all">
+                  {result.code}
+                </p>
+                <p className="text-xs text-slate-500">
+                  SKU / EAN Code · Not listed in local database
+                </p>
+              </div>
+            )}
+
+            {transcript && (
+              <p className="mt-1 text-xs text-slate-500">
+                Heard: <span className="font-medium text-slate-800">&ldquo;{transcript}&rdquo;</span>
+              </p>
+            )}
+
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+              {onOpenEan && (
+                <button
+                  type="button"
+                  onClick={() => onOpenEan(result.code)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#00B4DB] to-[#0066FF] hover:brightness-105 text-white shadow-md shadow-blue-500/20 text-xs font-semibold px-3.5 py-2 min-h-[38px]"
+                >
+                  Open in EAN CODE
+                  <ArrowUpRight className="h-3.5 w-3.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleDownloadResult()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-sky-200 bg-white hover:bg-sky-50 text-[#0077FF] text-xs font-semibold px-3.5 py-2 min-h-[38px]"
+              >
+                {downloaded ? <Check className="h-3.5 w-3.5" /> : <Download className="h-3.5 w-3.5" />}
+                <span>{downloaded ? 'Downloaded' : 'Download'}</span>
+              </button>
+            </div>
+
+            {result.suggestions.length > 0 && (
+              <div className="mt-3 w-full border-t border-sky-100 pt-2.5 text-left space-y-1">
+                <p className="text-[11px] font-semibold text-sky-700/80 px-1">Related Matches</p>
+                <div className="divide-y divide-sky-100/70 rounded-xl border border-sky-100 overflow-hidden bg-sky-50/30">
+                  {result.suggestions.slice(0, 4).map((item) => (
+                    <button
+                      key={item.skuEan}
+                      type="button"
+                      onClick={() => handleSelectSuggestion(item)}
+                      className="w-full px-3 py-2 text-left hover:bg-sky-50 flex items-center justify-between gap-2 min-h-[42px]"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-mono text-xs font-semibold text-slate-900 truncate">
+                          {item.skuEan}
+                        </div>
+                        <div className="text-[11px] text-slate-600 truncate">
+                          {item.description || '—'}
+                        </div>
+                      </div>
+                      <span className="text-[11px] font-semibold text-[#0077FF] shrink-0">
+                        Select
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </>
         )}
-        <button
-          type="button"
-          onClick={() => onOpenLocation(matchedLocation)}
-          className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-[#0077FF] hover:text-[#0055CC] min-h-[36px] px-2"
-        >
-          Open in Location QR
-          <ArrowUpRight className="h-3.5 w-3.5" />
-        </button>
       </section>
 
-      {/* Microphone Card directly below QR preview */}
+      {/* Microphone Card directly below result preview */}
       <section className="rounded-2xl bg-white/95 backdrop-blur-md border border-sky-100 shadow-[0_8px_24px_rgba(14,165,233,0.08)] p-4 sm:p-5 space-y-3.5">
         <div className="flex flex-col items-center">
           <button
@@ -239,7 +439,7 @@ export const VoiceQRScanner: React.FC<VoiceQRScannerProps> = ({
             {listening ? <MicOff className="h-8 w-8" /> : <Mic className="h-8 w-8" />}
           </button>
           <span className="mt-3 text-sm font-semibold text-slate-800">
-            {listening ? 'Listening... Tap to stop' : 'Tap to Speak Location'}
+            {listening ? 'Listening... Tap to stop' : 'Tap to Speak Location, SKU, or EAN'}
           </span>
         </div>
 
@@ -256,13 +456,13 @@ export const VoiceQRScanner: React.FC<VoiceQRScannerProps> = ({
             type="text"
             value={manualPhrase}
             onChange={(e) => setManualPhrase(e.target.value)}
-            placeholder="Type phrase (e.g. A 2 G 2 or B 14 C 3)"
+            placeholder="Location, SKU, or EAN (e.g. A 2 G 2 or 00123)"
             aria-label="Manual voice phrase input"
             className="flex-1 rounded-xl border border-sky-200 bg-sky-50/40 focus:bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0077FF] focus:outline-none focus:ring-2 focus:ring-sky-500/15 min-h-[44px]"
           />
           <button
             type="submit"
-            aria-label="Parse location phrase"
+            aria-label="Parse voice input"
             className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#00B4DB] to-[#0066FF] hover:brightness-105 text-white shadow-md shadow-blue-500/20 text-sm font-semibold px-4 min-h-[44px] shrink-0 transition-all"
           >
             <Send className="h-4 w-4" />
@@ -278,7 +478,7 @@ export const VoiceQRScanner: React.FC<VoiceQRScannerProps> = ({
               type="button"
               onClick={() => {
                 setManualPhrase(cmd);
-                handleEvaluatePhrase(cmd);
+                void handleEvaluatePhrase(cmd);
               }}
               className="rounded-lg border border-sky-100 bg-sky-50/70 hover:bg-sky-100/70 hover:border-sky-200 px-3 py-1.5 font-mono text-xs font-medium text-sky-900 transition-colors min-h-[36px]"
             >

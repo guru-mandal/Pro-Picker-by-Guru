@@ -332,12 +332,7 @@ export const LoadingUnloadingTool: React.FC<LoadingUnloadingToolProps> = ({
           >
             <ArrowLeft className="h-4 w-4" />
           </button>
-          <div>
-            <h1 className="text-base sm:text-lg font-bold text-slate-900">Loading / Unloading</h1>
-            <p className="text-xs text-sky-700/80">
-              Multi-photo camera capture · Extracts &amp; merges GP, GM, CB &amp; TMP IDs directly to Bulk QR
-            </p>
-          </div>
+          <h1 className="text-base sm:text-lg font-bold text-slate-900">Loading / Unloading</h1>
         </div>
       </div>
 
@@ -374,24 +369,7 @@ export const LoadingUnloadingTool: React.FC<LoadingUnloadingToolProps> = ({
           />
         </div>
 
-        <div className="rounded-xl bg-sky-50/60 border border-sky-100 p-3.5 text-xs text-slate-600 space-y-1.5 leading-relaxed">
-          <p className="font-semibold text-slate-800">How this workflow runs:</p>
-          <p>
-            1. Open the full-screen camera and capture as many container label photos as needed in one session.
-          </p>
-          <p>
-            2. Preview or delete any blurry shot, then tap <strong>Done</strong> to run offline OCR on all captured photos.
-          </p>
-          <p>
-            3. Multiline <strong>GP, GM, CB, and TMP</strong> IDs are automatically merged, deduplicated (excluding names, IFC lines, and bin codes), and sent straight to <strong>Bulk QR Generator</strong>.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs text-slate-500">
-          <span>
-            Supports multiline wraps like <span className="font-mono text-slate-700">GM26-BL-BC- + D1231</span> &amp;{' '}
-            <span className="font-mono text-slate-700">TMP-...-CF-C + V-220109-1</span>
-          </span>
+        <div className="flex items-center justify-end pt-0.5 text-xs">
           <button
             type="button"
             onClick={() => setShowRawPaste((s) => !s)}
@@ -408,9 +386,7 @@ export const LoadingUnloadingTool: React.FC<LoadingUnloadingToolProps> = ({
               rows={5}
               value={rawPasteText}
               onChange={(e) => setRawPasteText(e.target.value)}
-              placeholder={
-                'Paste OCR text here...\nGM26-BL-BC-\nD1231\nTMP-2167279552-CF-C\nV-220109-1\nBHAGYADHAR SAHOO\nZ-15-A-13\nIFC-PRN_123456'
-              }
+              placeholder="Paste OCR text here..."
               className="w-full rounded-xl border border-sky-200 bg-sky-50/40 focus:bg-white p-3 font-mono text-xs text-slate-800 focus:border-[#0077FF] focus:outline-none focus:ring-2 focus:ring-sky-500/20"
             />
             <button

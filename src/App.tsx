@@ -189,7 +189,7 @@ export default function App() {
     <div className="min-h-dvh bg-gradient-to-b from-[#EBF5FF] via-[#F4F9FF] to-[#E6F2FF] flex flex-col">
       {/* Compact Single-Row Top Header */}
       <header className="sticky top-0 z-30 h-[52px] bg-white/95 backdrop-blur-md border-b border-sky-100 shadow-[0_4px_16px_rgba(14,165,233,0.08)] px-2 sm:px-4 flex items-center justify-between gap-1.5 sm:gap-2 no-print">
-        {/* Left: Compact Brand Logo, Title & "by Guru" */}
+        {/* Left: Compact Brand Logo & Title */}
         <button
           type="button"
           onClick={() => {
@@ -199,14 +199,9 @@ export default function App() {
           className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink-0 text-left"
         >
           <BrandLogo size={24} />
-          <div className="flex items-baseline gap-1 min-w-0">
-            <span className="text-[13px] sm:text-base font-bold tracking-tight text-slate-900 whitespace-nowrap">
-              Pro Picker
-            </span>
-            <span className="text-[10px] sm:text-xs font-medium text-[#0077FF] whitespace-nowrap">
-              by Guru
-            </span>
-          </div>
+          <span className="text-[13px] sm:text-base font-bold tracking-tight text-slate-900 whitespace-nowrap">
+            Pro Picker
+          </span>
         </button>
 
         {/* Center/Alongside: Segmented Mode Switcher (Location QR | EAN CODE) */}
@@ -378,105 +373,120 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Content Area (padded above fixed 56px bottom nav) */}
-      <main className="flex-1 pb-[68px]">
-        {activeTool === 'single-qr' ? (
-          <SingleQRTool
-            onBack={() => setActiveTool(null)}
-            onLogHistory={(code) => {
-              void logHistory('single-qr', code);
-              showToast('QR code generated & logged');
-            }}
-          />
-        ) : activeTool === 'bulk-qr' ? (
-          <BulkQRTool
-            onBack={() => setActiveTool(null)}
-            initialCodes={bulkQrTransfer?.ids}
-            initialFlagged={bulkQrTransfer?.flagged}
-            sourceLabel={bulkQrTransfer?.sourceLabel}
-            transferNonce={bulkQrTransfer?.nonce}
-            onScanMoreContainers={() => setActiveTool('loading-unloading')}
-          />
-        ) : activeTool === 'loading-unloading' ? (
-          <LoadingUnloadingTool
-            onBack={() => setActiveTool(null)}
-            onLogContainers={(ids) => {
-              ids.slice(0, 50).forEach((id) => {
-                void logHistory('container', id);
-              });
-            }}
-            onTransferToBulkQR={(ids, flagged, sourceSummary) => {
-              setBulkQrTransfer({
-                ids,
-                flagged,
-                sourceLabel: sourceSummary,
-                nonce: Date.now(),
-              });
-              setActiveTool('bulk-qr');
-              showToast(
-                ids.length > 0
-                  ? `${ids.length} container ${ids.length === 1 ? 'ID' : 'IDs'} sent to Bulk QR`
-                  : `${flagged.length} flagged ${flagged.length === 1 ? 'item' : 'items'} sent for review`
-              );
-            }}
-          />
-        ) : activeTool === 'manage-products' ? (
-          <ManageProductsTool onBack={() => setActiveTool(null)} />
-        ) : bottomTab === 'home' ? (
-          homeSubMode === 'location' ? (
-            <LocationQRGenerator
-              location={location}
-              onChangeLocation={handleLocationChange}
-              onDownloadCode={(code) => showToast(`Downloaded ${code} QR PNG`)}
+      {/* Main Content Area (centered Home inputs + bottom By Guru footer above fixed 56px bottom nav) */}
+      <main className="flex-1 flex flex-col pb-[68px]">
+        <div
+          className={`flex-1 flex flex-col ${
+            !activeTool && bottomTab === 'home' ? 'justify-center py-2' : ''
+          }`}
+        >
+          {activeTool === 'single-qr' ? (
+            <SingleQRTool
+              onBack={() => setActiveTool(null)}
+              onLogHistory={(code) => {
+                void logHistory('single-qr', code);
+                showToast('QR code generated & logged');
+              }}
+            />
+          ) : activeTool === 'bulk-qr' ? (
+            <BulkQRTool
+              onBack={() => setActiveTool(null)}
+              initialCodes={bulkQrTransfer?.ids}
+              initialFlagged={bulkQrTransfer?.flagged}
+              sourceLabel={bulkQrTransfer?.sourceLabel}
+              transferNonce={bulkQrTransfer?.nonce}
+              onScanMoreContainers={() => setActiveTool('loading-unloading')}
+            />
+          ) : activeTool === 'loading-unloading' ? (
+            <LoadingUnloadingTool
+              onBack={() => setActiveTool(null)}
+              onLogContainers={(ids) => {
+                ids.slice(0, 50).forEach((id) => {
+                  void logHistory('container', id);
+                });
+              }}
+              onTransferToBulkQR={(ids, flagged, sourceSummary) => {
+                setBulkQrTransfer({
+                  ids,
+                  flagged,
+                  sourceLabel: sourceSummary,
+                  nonce: Date.now(),
+                });
+                setActiveTool('bulk-qr');
+                showToast(
+                  ids.length > 0
+                    ? `${ids.length} container ${ids.length === 1 ? 'ID' : 'IDs'} sent to Bulk QR`
+                    : `${flagged.length} flagged ${flagged.length === 1 ? 'item' : 'items'} sent for review`
+                );
+              }}
+            />
+          ) : activeTool === 'manage-products' ? (
+            <ManageProductsTool onBack={() => setActiveTool(null)} />
+          ) : bottomTab === 'home' ? (
+            homeSubMode === 'location' ? (
+              <LocationQRGenerator
+                location={location}
+                onChangeLocation={handleLocationChange}
+                onDownloadCode={(code) => showToast(`Downloaded ${code} QR PNG`)}
+              />
+            ) : (
+              <SKUBarcodeScanner
+                initialQuery={eanInitialQuery}
+                onLogHistory={(code, desc) => {
+                  void logHistory('ean', code, desc);
+                  showToast(`Logged ${code} to history`);
+                }}
+                onDownloadCode={(code) => showToast(`Downloaded ${code} PNG`)}
+              />
+            )
+          ) : bottomTab === 'scanner' ? (
+            <CameraOCRScanner
+              onSyncLocation={(loc) => {
+                setLocation(loc);
+                saveLastLocation(loc);
+              }}
+              onOpenLocation={handleOpenLocationFromFeature}
+              onOpenEan={handleOpenEanFromFeature}
+              onLogHistory={(type, code, desc) => {
+                void logHistory(type, code, desc);
+              }}
+            />
+          ) : bottomTab === 'voice' ? (
+            <VoiceQRScanner
+              currentLocation={location}
+              onDetectedLocation={(loc) => {
+                setLocation(loc);
+                saveLastLocation(loc);
+                void logHistory('voice-location', formatLocation(loc));
+              }}
+              onOpenLocation={handleOpenLocationFromFeature}
+              onDetectedSkuEan={(code, desc) => {
+                void logHistory('ean', code, desc);
+              }}
+              onOpenEan={handleOpenEanFromFeature}
             />
           ) : (
-            <SKUBarcodeScanner
-              initialQuery={eanInitialQuery}
-              onLogHistory={(code, desc) => {
-                void logHistory('ean', code, desc);
-                showToast(`Logged ${code} to history`);
+            <HistoryView
+              entries={historyEntries}
+              onDeleteEntry={async (id) => {
+                await deleteHistoryEntry(id);
+                await refreshHistory();
               }}
-              onDownloadCode={(code) => showToast(`Downloaded ${code} PNG`)}
+              onClearAll={async () => {
+                await clearAllHistory();
+                await refreshHistory();
+                showToast('History cleared');
+              }}
+              onOpenLocation={handleOpenLocationFromFeature}
+              onOpenEan={handleOpenEanFromFeature}
             />
-          )
-        ) : bottomTab === 'scanner' ? (
-          <CameraOCRScanner
-            onSyncLocation={(loc) => {
-              setLocation(loc);
-              saveLastLocation(loc);
-            }}
-            onOpenLocation={handleOpenLocationFromFeature}
-            onOpenEan={handleOpenEanFromFeature}
-            onLogHistory={(type, code, desc) => {
-              void logHistory(type, code, desc);
-            }}
-          />
-        ) : bottomTab === 'voice' ? (
-          <VoiceQRScanner
-            currentLocation={location}
-            onDetectedLocation={(loc) => {
-              setLocation(loc);
-              saveLastLocation(loc);
-              void logHistory('voice-location', formatLocation(loc));
-            }}
-            onOpenLocation={handleOpenLocationFromFeature}
-          />
-        ) : (
-          <HistoryView
-            entries={historyEntries}
-            onDeleteEntry={async (id) => {
-              await deleteHistoryEntry(id);
-              await refreshHistory();
-            }}
-            onClearAll={async () => {
-              await clearAllHistory();
-              await refreshHistory();
-              showToast('History cleared');
-            }}
-            onOpenLocation={handleOpenLocationFromFeature}
-            onOpenEan={handleOpenEanFromFeature}
-          />
-        )}
+          )}
+        </div>
+
+        {/* Bottom Branding Footer */}
+        <footer className="mt-auto pt-2 pb-3 text-center text-xs font-medium text-sky-700/75 tracking-wide no-print">
+          By Guru
+        </footer>
       </main>
 
       {/* Offline-Safe GitHub Releases Update Checker */}

@@ -8,7 +8,7 @@ on:
 
 jobs:
   build-apk:
-    name: Build Pro Picker Debug APK
+    name: Build Pro Picker Android APK
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -34,21 +34,36 @@ jobs:
       - name: Add and sync Capacitor Android project
         run: npx cap add android || true && npx cap sync android
 
-      - name: Inject required Android permissions into AndroidManifest.xml
+      - name: Inject required Android permissions and FileProvider into AndroidManifest.xml
         run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           for PERM in \
             'android.permission.CAMERA' \
             'android.permission.RECORD_AUDIO' \
             'android.permission.MODIFY_AUDIO_SETTINGS' \
-            'android.permission.INTERNET'; do
+            'android.permission.INTERNET' \
+            'android.permission.REQUEST_INSTALL_PACKAGES'; do
             if ! grep -q "$PERM" "$MANIFEST"; then
               sed -i "s|<application|    <uses-permission android:name=\"$PERM\" />\n    <application|" "$MANIFEST"
             fi
           done
+
+          # Ensure FileProvider exposes cache directory for verified in-app APK installation
+          mkdir -p android/app/src/main/res/xml
+          cat << 'EOF' > android/app/src/main/res/xml/update_file_paths.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <paths xmlns:android="http://schemas.android.com/apk/res/android">
+              <cache-path name="apk_updates" path="updates/" />
+              <external-cache-path name="external_apk_updates" path="updates/" />
+          </paths>
+          EOF
+
+          if ! grep -q 'com.mandal.smartpicker.updateprovider' "$MANIFEST"; then
+            sed -i 's|</application>|        <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.updateprovider" android:exported="false" android:grantUriPermissions="true"><meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_file_paths" /></provider>\n    </application>|' "$MANIFEST"
+          fi
           cat "$MANIFEST"
 
-      - name: Configure MainActivity WebView audio/camera permission bridge
+      - name: Configure MainActivity WebView permission bridge and native APK updater
         run: |
           MAIN_ACTIVITY="android/app/src/main/java/com/mandal/smartpicker/MainActivity.java"
           mkdir -p "$(dirname "$MAIN_ACTIVITY")"
@@ -56,15 +71,35 @@ jobs:
           package com.mandal.smartpicker;
 
           import android.Manifest;
+          import android.content.Intent;
+          import android.content.pm.PackageInfo;
           import android.content.pm.PackageManager;
+          import android.content.pm.Signature;
+          import android.content.pm.SigningInfo;
+          import android.net.Uri;
+          import android.os.Build;
           import android.os.Bundle;
+          import android.provider.Settings;
+          import android.webkit.JavascriptInterface;
           import android.webkit.PermissionRequest;
           import androidx.core.app.ActivityCompat;
           import androidx.core.content.ContextCompat;
+          import androidx.core.content.FileProvider;
           import com.getcapacitor.BridgeActivity;
           import com.getcapacitor.BridgeWebChromeClient;
+          import java.io.BufferedInputStream;
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.security.MessageDigest;
           import java.util.ArrayList;
+          import java.util.HashSet;
           import java.util.List;
+          import java.util.Set;
+          import org.json.JSONObject;
 
           public class MainActivity extends BridgeActivity {
               private static final int WEBVIEW_PERMISSION_REQUEST_CODE = 1001;
@@ -75,6 +110,7 @@ jobs:
                   super.onCreate(savedInstanceState);
 
                   if (getBridge() != null && getBridge().getWebView() != null) {
+                      getBridge().getWebView().addJavascriptInterface(new AppUpdaterBridge(), "ProPickerUpdater");
                       getBridge().getWebView().setWebChromeClient(new BridgeWebChromeClient(getBridge()) {
                           @Override
                           public void onPermissionRequest(final PermissionRequest request) {
@@ -112,6 +148,225 @@ jobs:
                               });
                           }
                       });
+                  }
+              }
+
+              private void emitUpdateEvent(String stage, int progress, String message) {
+                  runOnUiThread(() -> {
+                      if (getBridge() == null || getBridge().getWebView() == null) return;
+                      try {
+                          JSONObject obj = new JSONObject();
+                          obj.put("stage", stage);
+                          obj.put("progress", progress);
+                          obj.put("message", message);
+                          String js = "window.__onProPickerUpdateEvent && window.__onProPickerUpdateEvent(" + obj.toString() + ");";
+                          getBridge().getWebView().evaluateJavascript(js, null);
+                      } catch (Exception ignored) {
+                      }
+                  });
+              }
+
+              private Set<String> getSignatureDigests(PackageInfo info) {
+                  Set<String> digests = new HashSet<>();
+                  if (info == null) return digests;
+                  Signature[] sigs = null;
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                      SigningInfo signingInfo = info.signingInfo;
+                      if (signingInfo != null) {
+                          sigs = signingInfo.hasMultipleSigners()
+                              ? signingInfo.getApkContentsSigners()
+                              : signingInfo.getSigningCertificateHistory();
+                      }
+                  } else {
+                      sigs = info.signatures;
+                  }
+                  if (sigs == null) return digests;
+                  try {
+                      MessageDigest md = MessageDigest.getInstance("SHA-256");
+                      for (Signature s : sigs) {
+                          byte[] hash = md.digest(s.toByteArray());
+                          StringBuilder sb = new StringBuilder();
+                          for (byte b : hash) sb.append(String.format("%02x", b));
+                          digests.add(sb.toString());
+                      }
+                  } catch (Exception ignored) {
+                  }
+                  return digests;
+              }
+
+              private class AppUpdaterBridge {
+                  @JavascriptInterface
+                  public String getInstalledAppInfo() {
+                      try {
+                          PackageInfo pkg = getPackageManager().getPackageInfo(getPackageName(), 0);
+                          long code = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                              ? pkg.getLongVersionCode()
+                              : pkg.versionCode;
+                          JSONObject obj = new JSONObject();
+                          obj.put("packageName", getPackageName());
+                          obj.put("versionName", pkg.versionName != null ? pkg.versionName : "1.0.0");
+                          obj.put("versionCode", code);
+                          return obj.toString();
+                      } catch (Exception e) {
+                          return "{}";
+                      }
+                  }
+
+                  @JavascriptInterface
+                  public boolean canRequestPackageInstalls() {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                          return getPackageManager().canRequestPackageInstalls();
+                      }
+                      return true;
+                  }
+
+                  @JavascriptInterface
+                  public void openInstallPermissionSettings() {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                          runOnUiThread(() -> {
+                              Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES);
+                              intent.setData(Uri.parse("package:" + getPackageName()));
+                              intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                              startActivity(intent);
+                          });
+                      }
+                  }
+
+                  @JavascriptInterface
+                  public void downloadAndInstallApk(final String apkUrl, final String assetName, final long expectedSize) {
+                      new Thread(() -> {
+                          try {
+                              if (apkUrl == null || !apkUrl.startsWith("https://")) {
+                                  emitUpdateEvent("error", 0, "Invalid APK download URL.");
+                                  return;
+                              }
+
+                              emitUpdateEvent("downloading", 2, "Connecting to GitHub Release...");
+                              File updatesDir = new File(getCacheDir(), "updates");
+                              if (!updatesDir.exists()) updatesDir.mkdirs();
+
+                              String safeName = (assetName != null && assetName.toLowerCase().endsWith(".apk"))
+                                  ? assetName.replaceAll("[^A-Za-z0-9._-]", "_")
+                                  : "pro-picker-update.apk";
+                              File outFile = new File(updatesDir, safeName);
+                              if (outFile.exists()) outFile.delete();
+
+                              HttpURLConnection conn = (HttpURLConnection) new URL(apkUrl).openConnection();
+                              conn.setInstanceFollowRedirects(true);
+                              conn.setConnectTimeout(15000);
+                              conn.setReadTimeout(30000);
+                              conn.setRequestProperty("Accept", "application/octet-stream");
+                              conn.connect();
+
+                              int status = conn.getResponseCode();
+                              if (status < 200 || status >= 300) {
+                                  emitUpdateEvent("error", 0, "APK download failed (HTTP " + status + ").");
+                                  return;
+                              }
+
+                              long totalBytes = conn.getContentLengthLong();
+                              if (totalBytes <= 0 && expectedSize > 0) totalBytes = expectedSize;
+
+                              try (InputStream in = new BufferedInputStream(conn.getInputStream());
+                                   FileOutputStream out = new FileOutputStream(outFile)) {
+                                  byte[] buf = new byte[16384];
+                                  long downloaded = 0;
+                                  int lastPct = -1;
+                                  int read;
+                                  while ((read = in.read(buf)) != -1) {
+                                      out.write(buf, 0, read);
+                                      downloaded += read;
+                                      if (totalBytes > 0) {
+                                          int pct = (int) Math.min(100, (downloaded * 100) / totalBytes);
+                                          if (pct != lastPct) {
+                                              lastPct = pct;
+                                              emitUpdateEvent("downloading", pct, "Downloading APK...");
+                                          }
+                                      }
+                                  }
+                                  out.flush();
+                              } finally {
+                                  conn.disconnect();
+                              }
+
+                              emitUpdateEvent("verifying", 100, "Verifying APK package and signature...");
+
+                              // 1. Verify file size and ZIP/APK magic header (PK\x03\x04)
+                              if (!outFile.exists() || outFile.length() < 1024) {
+                                  emitUpdateEvent("error", 0, "Downloaded APK is incomplete or corrupted.");
+                                  return;
+                              }
+                              if (expectedSize > 0 && outFile.length() != expectedSize) {
+                                  emitUpdateEvent("error", 0, "Downloaded APK size mismatch. Please retry.");
+                                  return;
+                              }
+                              try (FileInputStream fis = new FileInputStream(outFile)) {
+                                  byte[] magic = new byte[4];
+                                  if (fis.read(magic) != 4 || magic[0] != 0x50 || magic[1] != 0x4B) {
+                                      emitUpdateEvent("error", 0, "Downloaded file is not a valid APK package.");
+                                      return;
+                                  }
+                              }
+
+                              // 2. Verify packageName, versionCode, and signing certificate compatibility
+                              PackageManager pm = getPackageManager();
+                              int sigFlags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                                  ? PackageManager.GET_SIGNING_CERTIFICATES
+                                  : PackageManager.GET_SIGNATURES;
+
+                              PackageInfo archiveInfo = pm.getPackageArchiveInfo(outFile.getAbsolutePath(), sigFlags);
+                              PackageInfo installedInfo = pm.getPackageInfo(getPackageName(), sigFlags);
+
+                              if (archiveInfo == null) {
+                                  emitUpdateEvent("error", 0, "Unable to inspect downloaded APK manifest.");
+                                  return;
+                              }
+                              if (!getPackageName().equals(archiveInfo.packageName)) {
+                                  emitUpdateEvent("error", 0, "Package mismatch: expected " + getPackageName() + " but APK is " + archiveInfo.packageName + ".");
+                                  return;
+                              }
+
+                              long installedCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                                  ? installedInfo.getLongVersionCode()
+                                  : installedInfo.versionCode;
+                              long archiveCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                                  ? archiveInfo.getLongVersionCode()
+                                  : archiveInfo.versionCode;
+                              if (archiveCode <= installedCode) {
+                                  emitUpdateEvent("error", 0, "Downloaded APK versionCode (" + archiveCode + ") is not newer than installed (" + installedCode + ").");
+                                  return;
+                              }
+
+                              Set<String> installedSigs = getSignatureDigests(installedInfo);
+                              Set<String> archiveSigs = getSignatureDigests(archiveInfo);
+                              if (!installedSigs.isEmpty() && !archiveSigs.isEmpty()) {
+                                  boolean sigMatch = false;
+                                  for (String sig : archiveSigs) {
+                                      if (installedSigs.contains(sig)) {
+                                          sigMatch = true;
+                                          break;
+                                      }
+                                  }
+                                  if (!sigMatch) {
+                                      emitUpdateEvent("error", 0, "Signing certificate mismatch: this APK was signed with a different keystore than the installed app and cannot update in place.");
+                                      return;
+                                  }
+                              }
+
+                              emitUpdateEvent("installing", 100, "Launching Android package installer...");
+                              Uri apkUri = FileProvider.getUriForFile(
+                                  MainActivity.this,
+                                  getPackageName() + ".updateprovider",
+                                  outFile
+                              );
+                              Intent installIntent = new Intent(Intent.ACTION_VIEW);
+                              installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+                              installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                              runOnUiThread(() -> startActivity(installIntent));
+                          } catch (Exception e) {
+                              emitUpdateEvent("error", 0, "Update failed: " + (e.getMessage() != null ? e.getMessage() : "Unknown error"));
+                          }
+                      }).start();
                   }
               }
 
@@ -175,40 +430,84 @@ jobs:
           echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "APP_VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
 
-      - name: Sync Android versionName and versionCode with package.json
+      - name: Sync Android versionName, versionCode, and verify applicationId
         run: |
           GRADLE_FILE="android/app/build.gradle"
           if [ -f "$GRADLE_FILE" ]; then
             sed -i "s/versionName \".*\"/versionName \"${APP_VERSION}\"/" "$GRADLE_FILE"
             sed -i "s/versionCode [0-9]\+/versionCode ${APP_VERSION_CODE}/" "$GRADLE_FILE"
+            grep -E "applicationId|versionCode|versionName" "$GRADLE_FILE"
           fi
 
-      - name: Cache deterministic Android debug keystore
+      - name: Configure persistent release signing if GitHub Secrets are provided
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/release.keystore
+            cat << 'EOF' >> android/app/build.gradle
+
+          android {
+              signingConfigs {
+                  release {
+                      storeFile file("release.keystore")
+                      storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                      keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                      keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+                  }
+              }
+              buildTypes {
+                  release {
+                      signingConfig signingConfigs.release
+                  }
+              }
+          }
+          EOF
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secrets not set. To update an existing installed APK without package conflicts, add your original signing keystore as GitHub Secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD)."
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore cached debug keystore (only when release secrets are not configured)
         id: cache-keystore
+        if: steps.signing.outputs.mode == 'debug'
         uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
           key: pro-picker-debug-keystore-v1
 
-      - name: Generate deterministic Android debug keystore
-        if: steps.cache-keystore.outputs.cache-hit != 'true'
+      - name: Build Android Release APK (with original keystore)
+        if: steps.signing.outputs.mode == 'release'
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          mkdir -p ~/.android
-          if [ ! -f ~/.android/debug.keystore ]; then
-            keytool -genkeypair -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-          fi
+          cd android && chmod +x gradlew && ./gradlew assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk "../Pro-Picker-v${APP_VERSION}.apk"
 
-      - name: Build Android Debug APK
-        run: cd android && chmod +x gradlew && ./gradlew assembleDebug
+      - name: Build Android Debug APK (fallback when release secrets are absent)
+        if: steps.signing.outputs.mode == 'debug'
+        run: |
+          cd android && chmod +x gradlew && ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk "../Pro-Picker-v${APP_VERSION}.apk"
 
-      - name: Copy versioned APK file
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk "Pro-Picker-v${APP_VERSION}.apk"
+      - name: Verify APK packageName, versionCode, and signing certificate SHA-256
+        run: |
+          APK_FILE="Pro-Picker-v${APP_VERSION}.apk"
+          ls -lh "$APK_FILE"
+          keytool -printcert -jarfile "$APK_FILE" | grep -E "Owner:|SHA256:" || true
 
       - name: Upload Pro-Picker-APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: Pro-Picker-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: Pro-Picker-v${{ steps.pkg.outputs.version }}.apk
           if-no-files-found: error
 
       - name: Publish GitHub Release with APK

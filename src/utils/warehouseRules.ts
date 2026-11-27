@@ -438,3 +438,192 @@ export function parseVoiceLocation(
     error: `Could not parse a valid location from "${transcript}". Try saying Zone, Bay, Rack, Bin (e.g. "A 02 G 2").`,
   };
 }
+
+// --- Voice SKU / EAN Barcode Parser (Preserves Leading Zeros & Exact Characters) ---
+
+const SPOKEN_SINGLE_DIGIT: Record<string, string> = {
+  // English
+  '0': '0', zero: '0', oh: '0', o: '0',
+  '1': '1', one: '1', won: '1',
+  '2': '2', two: '2', to: '2', too: '2', tu: '2',
+  '3': '3', three: '3', tree: '3', free: '3',
+  '4': '4', four: '4', for: '4', fore: '4',
+  '5': '5', five: '5',
+  '6': '6', six: '6',
+  '7': '7', seven: '7',
+  '8': '8', eight: '8', ate: '8',
+  '9': '9', nine: '9',
+  // Hinglish
+  shunya: '0', sunya: '0',
+  ek: '1', aik: '1', ik: '1',
+  do: '2', doh: '2', doo: '2',
+  teen: '3', tin: '3',
+  char: '4', chaar: '4',
+  panch: '5', paanch: '5',
+  chhe: '6', che: '6', chah: '6', chhay: '6',
+  saat: '7', sat: '7',
+  aath: '8', ath: '8',
+  nau: '9', nao: '9',
+  // Hindi Devanagari
+  'शून्य': '0', 'एक': '1', 'दो': '2', 'तीन': '3', 'चार': '4',
+  'पांच': '5', 'पाँच': '5', 'छह': '6', 'छ': '6', 'सात': '7', 'आठ': '8', 'नौ': '9',
+};
+
+const SKU_TRIGGER_WORDS = new Set([
+  'sku', 'ean', 'barcode', 'bar', 'code', 'item', 'product', 'number', 'no', 'id',
+  'scan', 'search', 'find', 'check', 'show', 'open', 'get',
+  'कोड', 'बारकोड', 'नंबर',
+]);
+
+const SKU_HYPHEN_WORDS = new Set(['dash', 'hyphen', 'minus']);
+
+export interface ParsedVoiceSkuResult {
+  code: string;
+  explicitSkuTrigger: boolean;
+}
+
+/**
+ * Extracts a spoken or typed SKU / EAN barcode string while strictly preserving
+ * leading zeros, hyphens, and alphanumeric characters (never casts to Number).
+ * Examples:
+ * - "zero zero one two three four" -> "001234"
+ * - "SKU double zero 4 5" -> "0045"
+ * - "EAN 8901234567890" -> "8901234567890"
+ * - "SKU-FMCG-1042" -> "SKU-FMCG-1042"
+ * - "shunya shunya ek do teen" -> "00123"
+ */
+export function parseVoiceSkuOrEan(transcript: string): ParsedVoiceSkuResult | null {
+  const raw = normalizeDevanagariDigits(transcript.trim());
+  if (!raw) return null;
+
+  // Direct single-token SKU/EAN (e.g. "00001234", "8901234567890", "SKU-FMCG-1042")
+  if (/^[A-Za-z0-9][A-Za-z0-9._-]{2,}$/.test(raw) && /\d/.test(raw)) {
+    return {
+      code: raw,
+      explicitSkuTrigger: /^(sku|ean)/i.test(raw),
+    };
+  }
+
+  const rawTokens = raw
+    .replace(/[,.;:]+/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+
+  if (rawTokens.length === 0) return null;
+
+  let explicitSkuTrigger = false;
+  let startIdx = 0;
+  while (startIdx < rawTokens.length) {
+    const lower = rawTokens[startIdx].toLowerCase();
+    if (SKU_TRIGGER_WORDS.has(lower)) {
+      if (lower === 'sku' || lower === 'ean' || lower === 'barcode' || lower === 'bar') {
+        explicitSkuTrigger = true;
+      }
+      startIdx++;
+      continue;
+    }
+    break;
+  }
+
+  const tokens = rawTokens.slice(startIdx);
+  if (tokens.length === 0) return null;
+
+  // If a single remaining alphanumeric token contains digits, preserve exact characters
+  if (tokens.length === 1 && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(tokens[0]) && /\d/.test(tokens[0])) {
+    return { code: tokens[0], explicitSkuTrigger };
+  }
+
+  // Reconstruct digit/character sequence strictly as strings
+  const parts: string[] = [];
+  let matchedCodeTokens = 0;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const orig = tokens[i];
+    const lower = orig.toLowerCase();
+
+    // Handle "double X" / "triple X" spoken multipliers (e.g. "double zero" -> "00")
+    if ((lower === 'double' || lower === 'triple') && i + 1 < tokens.length) {
+      const repeatCount = lower === 'double' ? 2 : 3;
+      const nextOrig = tokens[i + 1];
+      const nextLower = nextOrig.toLowerCase();
+      const mappedDigit = SPOKEN_SINGLE_DIGIT[nextLower];
+      if (mappedDigit !== undefined) {
+        parts.push(mappedDigit.repeat(repeatCount));
+        matchedCodeTokens += 2;
+        i++;
+        continue;
+      }
+      if (/^[A-Za-z0-9]$/.test(nextOrig)) {
+        parts.push(nextOrig.toUpperCase().repeat(repeatCount));
+        matchedCodeTokens += 2;
+        i++;
+        continue;
+      }
+    }
+
+    if (SKU_HYPHEN_WORDS.has(lower) || orig === '-') {
+      if (parts.length > 0 && parts[parts.length - 1] !== '-') {
+        parts.push('-');
+        matchedCodeTokens++;
+      }
+      continue;
+    }
+
+    // Raw digits chunk (e.g. "0012", "8901", "45") — preserve exact string including leading zeros
+    if (/^\d+$/.test(orig)) {
+      parts.push(orig);
+      matchedCodeTokens++;
+      continue;
+    }
+
+    // Alphanumeric chunk with digits (e.g. "1042A", "FMCG-1042")
+    if (/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(orig) && /\d/.test(orig)) {
+      parts.push(orig);
+      matchedCodeTokens++;
+      continue;
+    }
+
+    // Spoken single-digit word (English / Hinglish / Hindi)
+    if (SPOKEN_SINGLE_DIGIT[lower] !== undefined) {
+      parts.push(SPOKEN_SINGLE_DIGIT[lower]);
+      matchedCodeTokens++;
+      continue;
+    }
+
+    // Spoken two-digit English/Hinglish/Hindi number (e.g. "ten" -> "10", "twenty" -> "20")
+    if (WORD_TO_NUMBER[lower] !== undefined) {
+      parts.push(String(WORD_TO_NUMBER[lower]));
+      matchedCodeTokens++;
+      continue;
+    }
+
+    // Single letter or short uppercase code prefix when part of an SKU phrase
+    if (/^[A-Za-z]$/.test(orig)) {
+      parts.push(orig.toUpperCase());
+      matchedCodeTokens++;
+      continue;
+    }
+    if (explicitSkuTrigger && /^[A-Za-z]{2,6}$/.test(orig)) {
+      parts.push(orig.toUpperCase());
+      matchedCodeTokens++;
+      continue;
+    }
+  }
+
+  const candidate = parts.join('').replace(/^-+|-+$/g, '');
+  if (!candidate || !/\d/.test(candidate)) {
+    return null;
+  }
+
+  // Require at least 3 characters (or explicit SKU/EAN trigger with at least 2 chars)
+  // and majority of tokens to belong to the code so plain sentences don't false-trigger
+  const minLen = explicitSkuTrigger ? 2 : 3;
+  if (candidate.length < minLen) return null;
+  if (matchedCodeTokens < Math.ceil(tokens.length * 0.6)) return null;
+
+  return {
+    code: candidate,
+    explicitSkuTrigger,
+  };
+}
+
