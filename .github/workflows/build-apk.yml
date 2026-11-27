@@ -50,10 +50,10 @@ jobs:
 
       - name: Configure MainActivity WebView audio/camera permission bridge
         run: |
-          MAIN_ACTIVITY="android/app/src/main/java/com/mandal/propicker/MainActivity.java"
+          MAIN_ACTIVITY="android/app/src/main/java/com/mandal/smartpicker/MainActivity.java"
           mkdir -p "$(dirname "$MAIN_ACTIVITY")"
           cat << 'EOF' > "$MAIN_ACTIVITY"
-          package com.mandal.propicker;
+          package com.mandal.smartpicker;
 
           import android.Manifest;
           import android.content.pm.PackageManager;
@@ -154,13 +154,16 @@ jobs:
 
       - name: Apply Pro Picker launcher icons
         run: |
-          for DIR in android/app/src/main/res/mipmap-*; do
+          for DENSITY in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            DIR="android/app/src/main/res/mipmap-${DENSITY}"
             if [ -d "$DIR" ]; then
               cp public/pwa-512x512.png "$DIR/ic_launcher.png" || true
               cp public/pwa-maskable-512x512.png "$DIR/ic_launcher_round.png" || true
               cp public/pwa-maskable-512x512.png "$DIR/ic_launcher_foreground.png" || true
             fi
           done
+          # Prevent duplicate resources in mipmap-anydpi-v26 (keep only XML adaptive icons)
+          rm -f android/app/src/main/res/mipmap-anydpi-v26/*.png
 
       - name: Read app version from package.json
         id: pkg

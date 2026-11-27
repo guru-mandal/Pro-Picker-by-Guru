@@ -14,7 +14,7 @@ export const ZONE_MAX_BAYS: Record<ZoneCode, number> = {
 };
 
 export const VALID_ZONES: ZoneCode[] = ['A', 'B', 'C', 'D', 'E', 'F', 'M', 'V', 'X', 'Y'];
-export const VALID_RACKS: RackCode[] = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
+export const VALID_RACKS: RackCode[] = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'];
 export const VALID_BINS: BinCode[] = ['1', '2', '3'];
 
 export const DEFAULT_LOCATION: WarehouseLocation = {
@@ -120,7 +120,7 @@ export function validateLocationParts(
   if (!isValidRack(rack)) {
     return {
       valid: false,
-      error: `Invalid rack "${rackRaw}". Allowed racks: A–H.`,
+      error: `Invalid rack "${rackRaw}". Allowed racks: A–I.`,
     };
   }
 
@@ -196,7 +196,7 @@ export function extractValidLocationFromText(rawText: string): {
 
   // 2. Strict separated pattern first (most reliable on rack labels & QR codes)
   const sepRegex =
-    /(?:^|[^A-Z0-9])([A-FMVXY])\s*[-–—_./\s]\s*([0-9OIL|]{1,2})\s*[-–—_./\s]\s*([A-H])\s*[-–—_./\s]\s*([1-3IL|])(?=$|[^A-Z0-9])/g;
+    /(?:^|[^A-Z0-9])([A-FMVXY])\s*[-–—_./\s]\s*([0-9OIL|]{1,2})\s*[-–—_./\s]\s*([A-I])\s*[-–—_./\s]\s*([1-3IL|])(?=$|[^A-Z0-9])/g;
   let match: RegExpExecArray | null;
   while ((match = sepRegex.exec(normalized)) !== null) {
     const bayNum = fixOcrDigits(match[2]);
@@ -209,7 +209,7 @@ export function extractValidLocationFromText(rawText: string): {
   }
 
   // 3. Compact rack label fallback (e.g. M01A1, A02G2, A2G2)
-  const compactRegex = /(?:^|[^A-Z0-9])([A-FMVXY])(\d{1,2})([A-H])([1-3])(?=$|[^A-Z0-9])/g;
+  const compactRegex = /(?:^|[^A-Z0-9])([A-FMVXY])(\d{1,2})([A-I])([1-3])(?=$|[^A-Z0-9])/g;
   while ((match = compactRegex.exec(normalized)) !== null) {
     const res = validateLocationParts(match[1], parseInt(match[2], 10), match[3], match[4]);
     if (res.valid) {
@@ -232,6 +232,7 @@ const WORD_TO_LETTER: Record<string, string> = {
   f: 'F', foxtrot: 'F', ef: 'F', eff: 'F', fish: 'F', एफ: 'F',
   g: 'G', golf: 'G', gee: 'G', ji: 'G', jee: 'G', जी: 'G',
   h: 'H', hotel: 'H', aitch: 'H', ech: 'H', haitch: 'H', एच: 'H',
+  i: 'I', india: 'I', eye: 'I', ice: 'I', आई: 'I',
   m: 'M', mike: 'M', em: 'M', mango: 'M', mother: 'M', एम: 'M',
   v: 'V', victor: 'V', vee: 'V', we: 'V', vi: 'V', वी: 'V',
   x: 'X', xray: 'X', 'x-ray': 'X', ex: 'X', eks: 'X', एक्स: 'X',

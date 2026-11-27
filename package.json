@@ -7,7 +7,7 @@
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
     "preview": "vite preview",
-    "cap:sync": "npm run build && npx cap sync android",
+    "cap:sync": "npm run build && npx cap sync android && node -e \"const fs=require('fs'),p='android/app/src/main/res/mipmap-anydpi-v26';if(fs.existsSync(p))for(const f of fs.readdirSync(p))if(f.endsWith('.png'))fs.unlinkSync(p+'/'+f);\"",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
   },

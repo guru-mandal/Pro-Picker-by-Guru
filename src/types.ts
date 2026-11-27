@@ -13,7 +13,7 @@ export interface StoreSettings {
 }
 
 export type ZoneCode = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'M' | 'V' | 'X' | 'Y';
-export type RackCode = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H';
+export type RackCode = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H' | 'I';
 export type BinCode = '1' | '2' | '3';
 
 export interface WarehouseLocation {
