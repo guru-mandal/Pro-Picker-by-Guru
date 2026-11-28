@@ -1,10 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Barcode, Check, Database, Download, Search, X } from 'lucide-react';
-import {
-  getProductCount,
-  searchProductsLocal,
-  subscribeProductsChanged,
-} from '../db/localDb';
+import { Barcode, Check, Download, Search, X } from 'lucide-react';
+import { searchProductsLocal } from '../db/localDb';
 import type { ProductRecord } from '../types';
 import { downloadBarcodePng } from '../utils/downloadImage';
 import { BarcodeDisplay } from './BarcodeDisplay';
@@ -24,7 +20,6 @@ export const SKUBarcodeScanner: React.FC<SKUBarcodeScannerProps> = ({
   const [exactMatch, setExactMatch] = useState<ProductRecord | null>(null);
   const [matches, setMatches] = useState<ProductRecord[]>([]);
   const [selectedProduct, setSelectedProduct] = useState<ProductRecord | null>(null);
-  const [totalProducts, setTotalProducts] = useState<number>(0);
   const [downloaded, setDownloaded] = useState(false);
 
   useEffect(() => {
@@ -32,14 +27,6 @@ export const SKUBarcodeScanner: React.FC<SKUBarcodeScannerProps> = ({
       setQuery(initialQuery);
     }
   }, [initialQuery]);
-
-  useEffect(() => {
-    const refreshCount = () => {
-      getProductCount().then(setTotalProducts).catch(() => {});
-    };
-    refreshCount();
-    return subscribeProductsChanged(refreshCount);
-  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -193,10 +180,6 @@ export const SKUBarcodeScanner: React.FC<SKUBarcodeScannerProps> = ({
           <p className="mt-1 text-sm text-slate-500 max-w-sm mx-auto">
             Type any SKU ID, EAN code, or product name above to look up its description offline and generate a scannable barcode immediately.
           </p>
-          <div className="mt-4 inline-flex items-center gap-1.5 text-xs text-sky-700/80">
-            <Database className="h-3.5 w-3.5" />
-            <span className="tabular-nums">{totalProducts.toLocaleString()} offline products indexed</span>
-          </div>
         </div>
       )}
 
