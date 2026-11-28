@@ -1,4 +1,5 @@
 import type {
+  FavoriteQRItem,
   FullOfflineBackup,
   HistoryEntry,
   ProductRecord,
@@ -15,6 +16,7 @@ const STORE_HISTORY = 'history';
 
 const LS_SETTINGS = 'pp_store_settings_v1';
 const LS_LAST_LOCATION = 'pp_last_location_v1';
+const LS_FAVORITE_QRS = 'pp_single_qr_favorites_v1';
 const LS_BUNDLED_SEEDED = 'pp_bundled_1929_seeded_v1';
 const LS_FULL_CATALOG_SEEDED = 'pp_full_sku_catalog_seeded_v1';
 const LS_PRODUCTS_CLEARED = 'pp_products_cleared_v1';
@@ -853,3 +855,74 @@ export async function restoreFullBackup(
     historyCount,
   };
 }
+
+/**
+ * Offline Single QR Favorites Storage (persisted locally via localStorage)
+ */
+export function getFavoriteQRs(): FavoriteQRItem[] {
+  try {
+    const raw = localStorage.getItem(LS_FAVORITE_QRS);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is FavoriteQRItem =>
+          Boolean(item) &&
+          typeof item.id === 'string' &&
+          typeof item.value === 'string' &&
+          item.value.trim().length > 0 &&
+          typeof item.createdAt === 'number'
+      )
+      .sort((a, b) => b.createdAt - a.createdAt);
+  } catch {
+    return [];
+  }
+}
+
+function saveFavoriteQRs(items: FavoriteQRItem[]): void {
+  try {
+    localStorage.setItem(LS_FAVORITE_QRS, JSON.stringify(items));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function toggleFavoriteQR(rawValue: string): {
+  favorites: FavoriteQRItem[];
+  added: boolean;
+} {
+  const value = rawValue.trim();
+  const current = getFavoriteQRs();
+  if (!value) {
+    return { favorites: current, added: false };
+  }
+
+  const existingIndex = current.findIndex((item) => item.value === value);
+  if (existingIndex >= 0) {
+    const next = current.filter((item) => item.value !== value);
+    saveFavoriteQRs(next);
+    return { favorites: next, added: false };
+  }
+
+  const newItem: FavoriteQRItem = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    value,
+    createdAt: Date.now(),
+  };
+  const next = [newItem, ...current];
+  saveFavoriteQRs(next);
+  return { favorites: next, added: true };
+}
+
+export function removeFavoriteQR(id: string): FavoriteQRItem[] {
+  const next = getFavoriteQRs().filter((item) => item.id !== id);
+  saveFavoriteQRs(next);
+  return next;
+}
+
+export function clearFavoriteQRs(): FavoriteQRItem[] {
+  saveFavoriteQRs([]);
+  return [];
+}
+

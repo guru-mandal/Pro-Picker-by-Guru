@@ -40,9 +40,21 @@ export interface HistoryEntry {
   timestamp: number;
 }
 
+export interface FavoriteQRItem {
+  id: string;
+  value: string;
+  createdAt: number;
+}
+
 export type EmployeeBottomTab = 'home' | 'scanner' | 'voice' | 'history';
 export type HomeSubMode = 'location' | 'ean';
-export type ToolView = 'single-qr' | 'bulk-qr' | 'loading-unloading' | 'manage-products' | null;
+export type ToolView =
+  | 'single-qr'
+  | 'bulk-qr'
+  | 'favorites'
+  | 'loading-unloading'
+  | 'manage-products'
+  | null;
 
 export interface FullOfflineBackup {
   version: number;

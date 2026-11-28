@@ -3,6 +3,7 @@ import {
   Barcode,
   Database,
   Grid2x2,
+  Heart,
   History,
   Home,
   Mic,
@@ -17,15 +18,20 @@ import {
 import {
   addHistoryEntry,
   clearAllHistory,
+  clearFavoriteQRs,
   deleteHistoryEntry,
   getAllHistory,
+  getFavoriteQRs,
   getLastLocation,
   getStoreSettings,
   initializeOfflineStorage,
+  removeFavoriteQR,
   saveLastLocation,
+  toggleFavoriteQR,
 } from './db/localDb';
 import type {
   EmployeeBottomTab,
+  FavoriteQRItem,
   HistoryEntry,
   HistoryItemType,
   HomeSubMode,
@@ -43,6 +49,7 @@ import { VoiceQRScanner } from './components/VoiceQRScanner';
 import { HistoryView } from './components/HistoryView';
 import { SingleQRTool } from './components/SingleQRTool';
 import { BulkQRTool } from './components/BulkQRTool';
+import { FavoritesView } from './components/FavoritesView';
 import { LoadingUnloadingTool } from './components/LoadingUnloadingTool';
 import { ManageProductsTool } from './components/ManageProductsTool';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -62,6 +69,8 @@ export default function App() {
   // Shared workspace state
   const [location, setLocation] = useState<WarehouseLocation>(() => getLastLocation());
   const [eanInitialQuery, setEanInitialQuery] = useState('');
+  const [singleQrInitialValue, setSingleQrInitialValue] = useState('');
+  const [favorites, setFavorites] = useState<FavoriteQRItem[]>(() => getFavoriteQRs());
   const [historyEntries, setHistoryEntries] = useState<HistoryEntry[]>([]);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [bulkQrTransfer, setBulkQrTransfer] = useState<{
@@ -171,6 +180,23 @@ export default function App() {
     setHomeSubMode('ean');
   };
 
+  const isFavoriteQR = useCallback(
+    (value: string) => {
+      const trimmed = value.trim();
+      return trimmed.length > 0 && favorites.some((item) => item.value === trimmed);
+    },
+    [favorites]
+  );
+
+  const handleToggleFavoriteQR = useCallback(
+    (value: string) => {
+      const { favorites: next, added } = toggleFavoriteQR(value);
+      setFavorites(next);
+      showToast(added ? 'Added to Favorites' : 'Removed from Favorites');
+    },
+    [showToast]
+  );
+
   if (!ready) {
     return (
       <div className="min-h-dvh bg-gradient-to-b from-[#EBF5FF] via-[#F4F9FF] to-[#E6F2FF] flex items-center justify-center">
@@ -271,6 +297,7 @@ export default function App() {
                 type="button"
                 role="menuitem"
                 onClick={() => {
+                  setSingleQrInitialValue('');
                   setActiveTool('single-qr');
                   setMenuOpen(false);
                 }}
@@ -299,6 +326,30 @@ export default function App() {
               >
                 <Grid2x2 className="h-4 w-4 shrink-0" />
                 <span>Bulk QR</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setActiveTool('favorites');
+                  setMenuOpen(false);
+                }}
+                className={`w-full px-3.5 py-2.5 text-left text-sm font-medium flex items-center justify-between gap-2 transition-colors min-h-[44px] ${
+                  activeTool === 'favorites'
+                    ? 'bg-sky-50 text-[#0077FF]'
+                    : 'text-slate-700 hover:bg-sky-50/70'
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Heart className="h-4 w-4 shrink-0" />
+                  <span>Favorites</span>
+                </span>
+                {favorites.length > 0 && (
+                  <span className="font-mono text-[11px] text-[#0077FF]/80 tabular-nums">
+                    {favorites.length}
+                  </span>
+                )}
               </button>
 
               <button
@@ -383,10 +434,30 @@ export default function App() {
         >
           {activeTool === 'single-qr' ? (
             <SingleQRTool
+              initialValue={singleQrInitialValue}
               onBack={() => setActiveTool(null)}
               onLogHistory={(code) => {
                 void logHistory('single-qr', code);
                 showToast('QR code generated & logged');
+              }}
+              isFavorite={isFavoriteQR}
+              onToggleFavorite={handleToggleFavoriteQR}
+            />
+          ) : activeTool === 'favorites' ? (
+            <FavoritesView
+              favorites={favorites}
+              onBack={() => setActiveTool(null)}
+              onOpenSingleQR={(value) => {
+                setSingleQrInitialValue(value || '');
+                setActiveTool('single-qr');
+              }}
+              onRemoveFavorite={(id) => {
+                setFavorites(removeFavoriteQR(id));
+                showToast('Removed from Favorites');
+              }}
+              onClearAll={() => {
+                setFavorites(clearFavoriteQRs());
+                showToast('Favorites cleared');
               }}
             />
           ) : activeTool === 'bulk-qr' ? (

@@ -1,21 +1,39 @@
-import React, { useState } from 'react';
-import { ArrowLeft, Check, Download, QrCode } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ArrowLeft, Check, Download, Heart, QrCode } from 'lucide-react';
 import { downloadQRCodePng } from '../utils/downloadImage';
 import { QRCodeDisplay } from './QRCodeDisplay';
 
 interface SingleQRToolProps {
+  initialValue?: string;
   onBack: () => void;
   onLogHistory: (code: string) => void;
+  isFavorite: (value: string) => boolean;
+  onToggleFavorite: (value: string) => void;
 }
 
 const MAX_LENGTH = 1000;
 
-export const SingleQRTool: React.FC<SingleQRToolProps> = ({ onBack, onLogHistory }) => {
-  const [text, setText] = useState('');
-  const [generatedValue, setGeneratedValue] = useState('');
+export const SingleQRTool: React.FC<SingleQRToolProps> = ({
+  initialValue = '',
+  onBack,
+  onLogHistory,
+  isFavorite,
+  onToggleFavorite,
+}) => {
+  const [text, setText] = useState(initialValue);
+  const [generatedValue, setGeneratedValue] = useState(initialValue.trim());
   const [downloaded, setDownloaded] = useState(false);
 
+  useEffect(() => {
+    if (initialValue) {
+      const clipped = initialValue.slice(0, MAX_LENGTH);
+      setText(clipped);
+      setGeneratedValue(clipped.trim());
+    }
+  }, [initialValue]);
+
   const activeQR = generatedValue || text.trim();
+  const savedAsFavorite = activeQR ? isFavorite(activeQR) : false;
 
   const handleGenerate = () => {
     const trimmed = text.trim();
@@ -60,6 +78,23 @@ export const SingleQRTool: React.FC<SingleQRToolProps> = ({ onBack, onLogHistory
           <p className="mt-3 font-mono text-sm font-semibold text-slate-800 break-all max-w-md select-all">
             {activeQR}
           </p>
+          <button
+            type="button"
+            onClick={() => onToggleFavorite(activeQR)}
+            aria-pressed={savedAsFavorite}
+            className={`mt-3 inline-flex items-center justify-center gap-1.5 rounded-xl border px-4 py-2 text-xs font-semibold min-h-[40px] transition-colors ${
+              savedAsFavorite
+                ? 'border-sky-200 bg-sky-50 text-[#0077FF] hover:bg-sky-100'
+                : 'border-sky-200 bg-white text-slate-700 hover:bg-sky-50 hover:text-[#0077FF]'
+            }`}
+          >
+            <Heart
+              className={`h-4 w-4 shrink-0 ${
+                savedAsFavorite ? 'fill-[#0077FF] text-[#0077FF]' : ''
+              }`}
+            />
+            <span>{savedAsFavorite ? 'Saved in Favorites' : 'Add to Favorites'}</span>
+          </button>
         </section>
       )}
 
