@@ -7,7 +7,7 @@ export const ZONE_MAX_BAYS: Record<ZoneCode, number> = {
   D: 28,
   E: 30,
   F: 20,
-  M: 1,
+  M: 2,
   V: 13,
   X: 16,
   Y: 8,
@@ -15,7 +15,12 @@ export const ZONE_MAX_BAYS: Record<ZoneCode, number> = {
 
 export const VALID_ZONES: ZoneCode[] = ['A', 'B', 'C', 'D', 'E', 'F', 'M', 'V', 'X', 'Y'];
 export const VALID_RACKS: RackCode[] = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'];
+export const ZONE_M_RACKS: RackCode[] = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
 export const VALID_BINS: BinCode[] = ['1', '2', '3'];
+
+export function getRacksForZone(zone: ZoneCode): RackCode[] {
+  return zone === 'M' ? ZONE_M_RACKS : VALID_RACKS;
+}
 
 export const DEFAULT_LOCATION: WarehouseLocation = {
   zone: 'A',
@@ -43,39 +48,42 @@ export function getBaysForZone(zone: ZoneCode): number[] {
 export function stepLocation(loc: WarehouseLocation, delta: 1 | -1): WarehouseLocation {
   let zoneIdx = VALID_ZONES.indexOf(loc.zone);
   let bay = loc.bay;
-  let rackIdx = VALID_RACKS.indexOf(loc.rack);
+  let zoneRacks = getRacksForZone(VALID_ZONES[zoneIdx]);
+  let rackIdx = Math.max(0, Math.min(zoneRacks.length - 1, zoneRacks.indexOf(loc.rack)));
   let binIdx = VALID_BINS.indexOf(loc.bin);
 
   binIdx += delta;
   if (binIdx >= VALID_BINS.length) {
     binIdx = 0;
     rackIdx += 1;
-    if (rackIdx >= VALID_RACKS.length) {
+    if (rackIdx >= zoneRacks.length) {
       rackIdx = 0;
       bay += 1;
       const maxBay = ZONE_MAX_BAYS[VALID_ZONES[zoneIdx]];
       if (bay > maxBay) {
         bay = 1;
         zoneIdx = (zoneIdx + 1) % VALID_ZONES.length;
+        zoneRacks = getRacksForZone(VALID_ZONES[zoneIdx]);
       }
     }
   } else if (binIdx < 0) {
     binIdx = VALID_BINS.length - 1;
     rackIdx -= 1;
     if (rackIdx < 0) {
-      rackIdx = VALID_RACKS.length - 1;
       bay -= 1;
       if (bay < 1) {
         zoneIdx = (zoneIdx - 1 + VALID_ZONES.length) % VALID_ZONES.length;
         bay = ZONE_MAX_BAYS[VALID_ZONES[zoneIdx]];
+        zoneRacks = getRacksForZone(VALID_ZONES[zoneIdx]);
       }
+      rackIdx = zoneRacks.length - 1;
     }
   }
 
   return {
     zone: VALID_ZONES[zoneIdx],
     bay,
-    rack: VALID_RACKS[rackIdx],
+    rack: zoneRacks[rackIdx],
     bin: VALID_BINS[binIdx],
   };
 }
@@ -117,10 +125,11 @@ export function validateLocationParts(
     };
   }
 
-  if (!isValidRack(rack)) {
+  const allowedRacks = getRacksForZone(zone);
+  if (!isValidRack(rack) || !allowedRacks.includes(rack)) {
     return {
       valid: false,
-      error: `Invalid rack "${rackRaw}". Allowed racks: A–I.`,
+      error: `Invalid rack "${rackRaw}". Zone ${zone} supports racks ${allowedRacks[0]}–${allowedRacks[allowedRacks.length - 1]}.`,
     };
   }
 
@@ -442,17 +451,17 @@ export function parseVoiceLocation(
 // --- Voice SKU / EAN Barcode Parser (Preserves Leading Zeros & Exact Characters) ---
 
 const SPOKEN_SINGLE_DIGIT: Record<string, string> = {
-  // English
-  '0': '0', zero: '0', oh: '0', o: '0',
-  '1': '1', one: '1', won: '1',
-  '2': '2', two: '2', to: '2', too: '2', tu: '2',
-  '3': '3', three: '3', tree: '3', free: '3',
-  '4': '4', four: '4', for: '4', fore: '4',
-  '5': '5', five: '5',
-  '6': '6', six: '6',
-  '7': '7', seven: '7',
-  '8': '8', eight: '8', ate: '8',
-  '9': '9', nine: '9',
+  // English (including plurals spoken with "times", e.g. "4 times zeros")
+  '0': '0', zero: '0', zeros: '0', zeroes: '0', oh: '0', ohs: '0', o: '0',
+  '1': '1', one: '1', ones: '1', won: '1',
+  '2': '2', two: '2', twos: '2', to: '2', too: '2', tu: '2',
+  '3': '3', three: '3', threes: '3', tree: '3', free: '3',
+  '4': '4', four: '4', fours: '4', for: '4', fore: '4',
+  '5': '5', five: '5', fives: '5',
+  '6': '6', six: '6', sixes: '6',
+  '7': '7', seven: '7', sevens: '7',
+  '8': '8', eight: '8', eights: '8', ate: '8',
+  '9': '9', nine: '9', nines: '9',
   // Hinglish
   shunya: '0', sunya: '0',
   ek: '1', aik: '1', ik: '1',
@@ -469,6 +478,14 @@ const SPOKEN_SINGLE_DIGIT: Record<string, string> = {
   'पांच': '5', 'पाँच': '5', 'छह': '6', 'छ': '6', 'सात': '7', 'आठ': '8', 'नौ': '9',
 };
 
+const REPEAT_CONNECTOR_WORDS = new Set(['time', 'times', 'x', 'bar', 'baar', 'बार']);
+
+const WORD_MULTIPLIERS: Record<string, number> = {
+  double: 2,
+  triple: 3,
+  quadruple: 4,
+};
+
 const SKU_TRIGGER_WORDS = new Set([
   'sku', 'ean', 'barcode', 'bar', 'code', 'item', 'product', 'number', 'no', 'id',
   'scan', 'search', 'find', 'check', 'show', 'open', 'get',
@@ -483,31 +500,127 @@ export interface ParsedVoiceSkuResult {
 }
 
 /**
+ * Splits glued repeat tokens like "3time", "4times", "14time", "3time1", "5x"
+ * into separate tokens so repeat expansion handles both spaced and glued STT output.
+ */
+function expandGluedRepeatTokens(tokens: string[]): string[] {
+  const out: string[] = [];
+  for (const tok of tokens) {
+    // e.g. "3time1", "4times0", "2bar0"
+    const fullGlued = tok.match(/^(\d+)(times?|baar|bar|बार)(\d+)$/i);
+    if (fullGlued) {
+      out.push(fullGlued[1], fullGlued[2], fullGlued[3]);
+      continue;
+    }
+    // e.g. "3time", "4times", "14time", "5x", "3baar"
+    const leftGlued = tok.match(/^(\d+)(times?|baar|bar|बार|x)$/i);
+    if (leftGlued) {
+      out.push(leftGlued[1], leftGlued[2]);
+      continue;
+    }
+    // e.g. "time0", "times1"
+    const rightGlued = tok.match(/^(times?|baar|bar|बार)(\d+)$/i);
+    if (rightGlued) {
+      out.push(rightGlued[1], rightGlued[2]);
+      continue;
+    }
+    out.push(tok);
+  }
+  return out;
+}
+
+/**
+ * Resolves a spoken repeat count token before "time(s) / bar / baar".
+ * Also handles Android SpeechRecognition merging a preceding digit with the count:
+ * e.g. "1 4 time zero" transcribed as "14 time zero" -> prefixDigits: "1", count: 4!
+ */
+function parseRepeatCountToken(
+  token: string
+): { prefixDigits: string; count: number } | null {
+  const lower = token.toLowerCase();
+
+  if (/^\d+$/.test(token)) {
+    if (token.length === 1) {
+      const n = parseInt(token, 10);
+      return n >= 1 && n <= 9 ? { prefixDigits: '', count: n } : null;
+    }
+    // Multi-digit token before "time(s)" (e.g. "14 time zero" from "1 4 time zero", or "8903 time 0")
+    const lastDigit = parseInt(token[token.length - 1], 10);
+    if (lastDigit >= 2 && lastDigit <= 9) {
+      return { prefixDigits: token.slice(0, -1), count: lastDigit };
+    }
+    const asNum = parseInt(token, 10);
+    if (asNum >= 1 && asNum <= 12) {
+      return { prefixDigits: '', count: asNum };
+    }
+    return null;
+  }
+
+  const wordNum = WORD_TO_NUMBER[lower];
+  if (wordNum !== undefined && wordNum >= 1 && wordNum <= 12) {
+    return { prefixDigits: '', count: wordNum };
+  }
+
+  return null;
+}
+
+/**
+ * Resolves the target repeated character (and any trailing digits merged by STT, e.g. "0148")
+ * after "N time(s) ...".
+ */
+function parseRepeatTargetToken(
+  token: string
+): { char: string; trailing: string } | null {
+  const lower = token.toLowerCase();
+  const mapped = SPOKEN_SINGLE_DIGIT[lower];
+  if (mapped !== undefined) {
+    return { char: mapped, trailing: '' };
+  }
+  // STT sometimes glues the repeated digit with the next digits, e.g. "1 4 time 0148"
+  if (/^\d{2,}$/.test(token)) {
+    return { char: token[0], trailing: token.slice(1) };
+  }
+  if (/^[A-Za-z]$/.test(token)) {
+    return { char: token.toUpperCase(), trailing: '' };
+  }
+  return null;
+}
+
+/**
  * Extracts a spoken or typed SKU / EAN barcode string while strictly preserving
  * leading zeros, hyphens, and alphanumeric characters (never casts to Number).
  * Examples:
- * - "zero zero one two three four" -> "001234"
+ * - "1 4 time zero 148" -> "10000148"
+ * - "14 time zero 148" -> "10000148"
+ * - "2 time 0" -> "00"
+ * - "3time 1" -> "111"
+ * - "5 time 4" -> "44444"
+ * - "6 time 8" -> "888888"
  * - "SKU double zero 4 5" -> "0045"
  * - "EAN 8901234567890" -> "8901234567890"
- * - "SKU-FMCG-1042" -> "SKU-FMCG-1042"
- * - "shunya shunya ek do teen" -> "00123"
  */
 export function parseVoiceSkuOrEan(transcript: string): ParsedVoiceSkuResult | null {
   const raw = normalizeDevanagariDigits(transcript.trim());
   if (!raw) return null;
 
-  // Direct single-token SKU/EAN (e.g. "00001234", "8901234567890", "SKU-FMCG-1042")
-  if (/^[A-Za-z0-9][A-Za-z0-9._-]{2,}$/.test(raw) && /\d/.test(raw)) {
+  // Direct single-token SKU/EAN (unless it's a glued repeat like "3time1")
+  if (
+    !/^\d+(?:times?|baar|bar|बार)\d+$/i.test(raw) &&
+    /^[A-Za-z0-9][A-Za-z0-9._-]{2,}$/.test(raw) &&
+    /\d/.test(raw)
+  ) {
     return {
       code: raw,
       explicitSkuTrigger: /^(sku|ean)/i.test(raw),
     };
   }
 
-  const rawTokens = raw
-    .replace(/[,.;:]+/g, ' ')
-    .split(/\s+/)
-    .filter(Boolean);
+  const rawTokens = expandGluedRepeatTokens(
+    raw
+      .replace(/[,.;:]+/g, ' ')
+      .split(/\s+/)
+      .filter(Boolean)
+  );
 
   if (rawTokens.length === 0) return null;
 
@@ -536,26 +649,41 @@ export function parseVoiceSkuOrEan(transcript: string): ParsedVoiceSkuResult | n
   // Reconstruct digit/character sequence strictly as strings
   const parts: string[] = [];
   let matchedCodeTokens = 0;
+  let usedRepeatMultiplier = false;
 
   for (let i = 0; i < tokens.length; i++) {
     const orig = tokens[i];
     const lower = orig.toLowerCase();
 
-    // Handle "double X" / "triple X" spoken multipliers (e.g. "double zero" -> "00")
-    if ((lower === 'double' || lower === 'triple') && i + 1 < tokens.length) {
-      const repeatCount = lower === 'double' ? 2 : 3;
-      const nextOrig = tokens[i + 1];
-      const nextLower = nextOrig.toLowerCase();
-      const mappedDigit = SPOKEN_SINGLE_DIGIT[nextLower];
-      if (mappedDigit !== undefined) {
-        parts.push(mappedDigit.repeat(repeatCount));
-        matchedCodeTokens += 2;
-        i++;
+    // 1. Handle "N time(s) <digit>" / "N bar <digit>" / "N x <digit>" multipliers
+    //    e.g. "4 time zero" -> "0000", "3time 1" -> "111", "5 time 4" -> "44444", "6 time 8" -> "888888"
+    if (
+      i + 2 < tokens.length &&
+      REPEAT_CONNECTOR_WORDS.has(tokens[i + 1].toLowerCase())
+    ) {
+      const countInfo = parseRepeatCountToken(orig);
+      const targetInfo = parseRepeatTargetToken(tokens[i + 2]);
+      if (countInfo && targetInfo) {
+        parts.push(
+          countInfo.prefixDigits +
+            targetInfo.char.repeat(countInfo.count) +
+            targetInfo.trailing
+        );
+        matchedCodeTokens += 3;
+        usedRepeatMultiplier = true;
+        i += 2;
         continue;
       }
-      if (/^[A-Za-z0-9]$/.test(nextOrig)) {
-        parts.push(nextOrig.toUpperCase().repeat(repeatCount));
+    }
+
+    // 2. Handle "double X" / "triple X" / "quadruple X" spoken multipliers (e.g. "double zero" -> "00")
+    const wordMult = WORD_MULTIPLIERS[lower];
+    if (wordMult !== undefined && i + 1 < tokens.length) {
+      const targetInfo = parseRepeatTargetToken(tokens[i + 1]);
+      if (targetInfo) {
+        parts.push(targetInfo.char.repeat(wordMult) + targetInfo.trailing);
         matchedCodeTokens += 2;
+        usedRepeatMultiplier = true;
         i++;
         continue;
       }
@@ -615,15 +743,14 @@ export function parseVoiceSkuOrEan(transcript: string): ParsedVoiceSkuResult | n
     return null;
   }
 
-  // Require at least 3 characters (or explicit SKU/EAN trigger with at least 2 chars)
-  // and majority of tokens to belong to the code so plain sentences don't false-trigger
-  const minLen = explicitSkuTrigger ? 2 : 3;
+  // Require at least 3 chars normally, or 2 chars when explicit SKU/EAN trigger or repeat multiplier (e.g. "2 time 0" -> "00")
+  const minLen = explicitSkuTrigger || usedRepeatMultiplier ? 2 : 3;
   if (candidate.length < minLen) return null;
   if (matchedCodeTokens < Math.ceil(tokens.length * 0.6)) return null;
 
   return {
     code: candidate,
-    explicitSkuTrigger,
+    explicitSkuTrigger: explicitSkuTrigger || usedRepeatMultiplier,
   };
 }
 

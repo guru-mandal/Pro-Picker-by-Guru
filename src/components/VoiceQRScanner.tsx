@@ -62,7 +62,7 @@ type VoiceResultState =
       suggestions: ProductRecord[];
     };
 
-const SAMPLE_COMMANDS = ['A 02 G 2', 'M 01 A 1', 'SKU 1001', '8901234567890'];
+const SAMPLE_COMMANDS = ['A 02 G 2', 'M 02 A 1', '1 4 time zero 148', '3time 1'];
 
 export const VoiceQRScanner: React.FC<VoiceQRScannerProps> = ({
   currentLocation,
@@ -92,9 +92,13 @@ export const VoiceQRScanner: React.FC<VoiceQRScannerProps> = ({
     if (!cleaned) return;
 
     const startsWithSkuKeyword = /^(sku|ean|barcode|bar\s+code)\b/i.test(cleaned);
+    const hasRepeatMultiplier =
+      /(?:\d+\s*(?:times?|baar|bar|बार|x)\b|\b(?:times?|baar|bar|बार|double|triple|quadruple)\b)/i.test(
+        cleaned
+      );
 
-    // 1. Existing warehouse location recognition (preserved unless explicitly prefixed with SKU/EAN)
-    if (!startsWithSkuKeyword) {
+    // 1. Existing warehouse location recognition (skip if explicitly SKU/EAN or repeat-digit spoken)
+    if (!startsWithSkuKeyword && !hasRepeatMultiplier) {
       const parsedLoc = parseVoiceLocation(cleaned);
       if (parsedLoc.valid) {
         setResult({ kind: 'location', location: parsedLoc.location });

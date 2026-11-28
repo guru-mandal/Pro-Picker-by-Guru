@@ -10,10 +10,10 @@ import type { BinCode, RackCode, WarehouseLocation, ZoneCode } from '../types';
 import {
   ZONE_MAX_BAYS,
   VALID_ZONES,
-  VALID_RACKS,
   VALID_BINS,
   formatLocation,
   getBaysForZone,
+  getRacksForZone,
   padBay,
   parseManualLocation,
 } from '../utils/warehouseRules';
@@ -43,6 +43,7 @@ export const LocationQRGenerator: React.FC<LocationQRGeneratorProps> = ({
 
   const formattedLocation = formatLocation(location);
   const bays = getBaysForZone(location.zone);
+  const racks = getRacksForZone(location.zone);
 
   // Smoothly scroll selected buttons into view when location updates programmatically (e.g. Reset, Scanner, or Manual)
   useEffect(() => {
@@ -62,7 +63,11 @@ export const LocationQRGenerator: React.FC<LocationQRGeneratorProps> = ({
   const handleSelectZone = (zone: ZoneCode) => {
     const maxBay = ZONE_MAX_BAYS[zone];
     const nextBay = Math.min(location.bay, maxBay);
-    onChangeLocation({ ...location, zone, bay: nextBay }, true);
+    const allowedRacks = getRacksForZone(zone);
+    const nextRack = allowedRacks.includes(location.rack)
+      ? location.rack
+      : allowedRacks[allowedRacks.length - 1];
+    onChangeLocation({ ...location, zone, bay: nextBay, rack: nextRack }, true);
   };
 
   const handleSelectBay = (bay: number) => {
@@ -241,7 +246,7 @@ export const LocationQRGenerator: React.FC<LocationQRGeneratorProps> = ({
                 ref={rackColRef}
                 className="overflow-y-auto picker-scroll p-1 space-y-1 h-[210px] max-h-[210px]"
               >
-                {VALID_RACKS.map((r) => {
+                {racks.map((r) => {
                   const active = location.rack === r;
                   return (
                     <button
