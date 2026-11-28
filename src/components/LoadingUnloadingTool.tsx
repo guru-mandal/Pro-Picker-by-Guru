@@ -7,6 +7,7 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  Copy,
   Eye,
   FileText,
   Flashlight,
@@ -20,6 +21,7 @@ import {
   extractContainerIdsDetailed,
   type FlaggedContainerItem,
 } from '../utils/containerExtractor';
+import { preprocessImageForOcr } from '../utils/ocrPreprocess';
 
 interface CapturedPhotoItem {
   id: string;
@@ -65,7 +67,9 @@ export const LoadingUnloadingTool: React.FC<LoadingUnloadingToolProps> = ({
     photoCount: number;
     ids: string[];
     flagged: FlaggedContainerItem[];
+    sourceLabel: string;
   } | null>(null);
+  const [copiedCodeBlock, setCopiedCodeBlock] = useState(false);
 
   // Optional raw OCR paste box for quick manual extraction/testing
   const [showRawPaste, setShowRawPaste] = useState(false);
@@ -223,6 +227,30 @@ export const LoadingUnloadingTool: React.FC<LoadingUnloadingToolProps> = ({
     }
   };
 
+  const copyTextToClipboard = async (text: string): Promise<boolean> => {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // Fall back to execCommand below
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  };
+
   const runExtractionAndTransfer = async (
     sources: (File | Blob)[],
     sourceTypeLabel: string
@@ -230,7 +258,10 @@ export const LoadingUnloadingTool: React.FC<LoadingUnloadingToolProps> = ({
     if (sources.length === 0) return;
     setProcessing(true);
     setErrorMsg(null);
-    setProgressText(`Initializing offline OCR engine (${sources.length} ${sources.length === 1 ? 'photo' : 'photos'})...`);
+    setCopiedCodeBlock(false);
+    setProgressText(
+      `Initializing offline OCR (${sources.length} ${sources.length === 1 ? 'photo' : 'photos'})...`
+    );
 
     const rawTexts: string[] = [];
     let worker: Awaited<ReturnType<typeof createWorker>> | null = null;
@@ -238,34 +269,55 @@ export const LoadingUnloadingTool: React.FC<LoadingUnloadingToolProps> = ({
     try {
       worker = await createWorker('eng');
       for (let i = 0; i < sources.length; i++) {
-        setProgressText(`Extracting text from photo ${i + 1} of ${sources.length}...`);
-        const url = URL.createObjectURL(sources[i]);
+        setProgressText(
+          `Enhancing & reading photo ${i + 1} of ${sources.length}...`
+        );
+        let processed: Awaited<ReturnType<typeof preprocessImageForOcr>> | null = null;
         try {
-          const { data } = await worker.recognize(url);
-          if (data.text) {
-            rawTexts.push(data.text);
+          processed = await preprocessImageForOcr(sources[i]);
+          // Pass 1: Local-contrast bezel/glare-free grayscale (best LSTM accuracy on phone screens)
+          const primary = await worker.recognize(processed.enhanced);
+          const primaryText = primary.data.text || '';
+          if (primaryText) {
+            rawTexts.push(primaryText);
+          }
+
+          // Pass 2: Adaptive binarized fallback if Pass 1 missed IDs or flagged any partial fragment
+          const pass1Eval = extractContainerIdsDetailed([primaryText]);
+          if (pass1Eval.ids.length === 0 || pass1Eval.flagged.length > 0) {
+            const fallback = await worker.recognize(processed.thresholded);
+            if (fallback.data.text) {
+              rawTexts.push(fallback.data.text);
+            }
           }
         } finally {
-          URL.revokeObjectURL(url);
+          if (processed) {
+            processed.thresholded.width = 0;
+            processed.thresholded.height = 0;
+            processed.enhanced.width = 0;
+            processed.enhanced.height = 0;
+          }
         }
       }
 
       const { ids, flagged } = extractContainerIdsDetailed(rawTexts);
-      setLastSummary({ photoCount: sources.length, ids, flagged });
+      const summaryLabel = `${sourceTypeLabel} (${sources.length} ${sources.length === 1 ? 'photo' : 'photos'})`;
 
-      if (ids.length === 0 && flagged.length === 0) {
-        setErrorMsg(
-          'No GP, GM, CB, or TMP container IDs detected in the captured photos. Ensure container labels are sharp and well-lit.'
-        );
+      if (ids.length === 0) {
+        setLastSummary(null);
+        setErrorMsg('Container ID not found');
         return;
       }
 
-      if (ids.length > 0) {
-        onLogContainers(ids);
-      }
+      onLogContainers(ids);
+      setLastSummary({ photoCount: sources.length, ids, flagged, sourceLabel: summaryLabel });
 
-      const summaryLabel = `${sourceTypeLabel} (${sources.length} ${sources.length === 1 ? 'photo' : 'photos'})`;
-      onTransferToBulkQR(ids, flagged, summaryLabel);
+      // Automatically copy clean container IDs to clipboard so user can paste immediately
+      const autoCopied = await copyTextToClipboard(ids.join('\n'));
+      if (autoCopied) {
+        setCopiedCodeBlock(true);
+        window.setTimeout(() => setCopiedCodeBlock(false), 2500);
+      }
     } catch {
       setErrorMsg('Offline OCR failed to read one or more images. Please retry.');
     } finally {
@@ -279,8 +331,8 @@ export const LoadingUnloadingTool: React.FC<LoadingUnloadingToolProps> = ({
 
   /**
    * User pressed Done in the full-screen camera session ->
-   * stops camera, extracts text from ALL captured photos, cleans & merges IDs,
-   * and automatically transfers to the existing Bulk QR Generator.
+   * stops camera, pre-processes & extracts text from ALL captured photos,
+   * cleans, deduplicates, auto-copies IDs into the single code block (ready for Bulk QR).
    */
   const handleDoneCameraSession = async () => {
     if (capturedPhotos.length === 0) return;
@@ -304,16 +356,35 @@ export const LoadingUnloadingTool: React.FC<LoadingUnloadingToolProps> = ({
 
   const handleExtractFromRawText = () => {
     setErrorMsg(null);
+    setCopiedCodeBlock(false);
     const { ids, flagged } = extractContainerIdsDetailed([rawPasteText]);
-    if (ids.length === 0 && flagged.length === 0) {
-      setErrorMsg('No GP, GM, CB, or TMP container IDs found in pasted text.');
+    if (ids.length === 0) {
+      setLastSummary(null);
+      setErrorMsg('Container ID not found');
       return;
     }
-    if (ids.length > 0) {
-      onLogContainers(ids);
+    onLogContainers(ids);
+    setLastSummary({
+      photoCount: 1,
+      ids,
+      flagged,
+      sourceLabel: 'Loading / Unloading OCR Text',
+    });
+    void copyTextToClipboard(ids.join('\n')).then((ok) => {
+      if (ok) {
+        setCopiedCodeBlock(true);
+        window.setTimeout(() => setCopiedCodeBlock(false), 2500);
+      }
+    });
+  };
+
+  const handleCopyCodeBlock = async () => {
+    if (!lastSummary || lastSummary.ids.length === 0) return;
+    const ok = await copyTextToClipboard(lastSummary.ids.join('\n'));
+    if (ok) {
+      setCopiedCodeBlock(true);
+      window.setTimeout(() => setCopiedCodeBlock(false), 1800);
     }
-    setLastSummary({ photoCount: 1, ids, flagged });
-    onTransferToBulkQR(ids, flagged, 'Loading / Unloading OCR Text');
   };
 
   const previewPhoto = previewPhotoId
@@ -416,26 +487,50 @@ export const LoadingUnloadingTool: React.FC<LoadingUnloadingToolProps> = ({
         )}
 
         {lastSummary && lastSummary.ids.length > 0 && !processing && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-sky-50/80 border border-sky-200 px-3.5 py-2.5 text-xs text-sky-900">
-            <span className="inline-flex items-center gap-1.5 font-medium">
-              <CheckCircle2 className="h-4 w-4 text-[#0077FF] shrink-0" />
-              Last scan: {lastSummary.ids.length} unique IDs from {lastSummary.photoCount}{' '}
-              {lastSummary.photoCount === 1 ? 'photo' : 'photos'}
-            </span>
-            <button
-              type="button"
-              onClick={() =>
-                onTransferToBulkQR(
-                  lastSummary.ids,
-                  lastSummary.flagged,
-                  `Last Scan (${lastSummary.photoCount} ${lastSummary.photoCount === 1 ? 'photo' : 'photos'})`
-                )
-              }
-              className="inline-flex items-center gap-1 font-semibold text-[#0077FF] hover:underline"
-            >
-              Open in Bulk QR
-              <ArrowRight className="h-3.5 w-3.5" />
-            </button>
+          <div className="rounded-xl border border-sky-200 bg-white overflow-hidden shadow-[0_4px_14px_rgba(14,165,233,0.08)]">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 border-b border-sky-100 bg-sky-50/80">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-950">
+                <CheckCircle2 className="h-4 w-4 text-[#0077FF] shrink-0" />
+                {lastSummary.ids.length}{' '}
+                {lastSummary.ids.length === 1 ? 'Container ID' : 'Container IDs'}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyCodeBlock()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-white hover:bg-sky-50 text-slate-700 text-xs font-semibold px-3 py-1.5 min-h-[34px] transition-colors"
+                >
+                  {copiedCodeBlock ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      Copy
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onTransferToBulkQR(
+                      lastSummary.ids,
+                      lastSummary.flagged,
+                      lastSummary.sourceLabel
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#00B4DB] to-[#0066FF] hover:brightness-105 text-white shadow-sm shadow-blue-500/20 text-xs font-semibold px-3 py-1.5 min-h-[34px] transition-all"
+                >
+                  Send to Bulk QR
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+            <pre className="p-3.5 bg-white text-slate-900 font-mono text-xs sm:text-sm font-medium leading-relaxed overflow-x-auto select-all whitespace-pre">
+              <code>{lastSummary.ids.join('\n')}</code>
+            </pre>
           </div>
         )}
       </section>

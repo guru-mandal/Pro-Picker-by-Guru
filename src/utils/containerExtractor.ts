@@ -29,23 +29,74 @@ export interface ContainerExtractionResult {
 
 const CONTAINER_START_REGEX = /^(GP|GM|CB|TMP)(?:[-_A-Z0-9])/i;
 const NEW_CONTAINER_LINE_REGEX = /^(GP|GM|CB|TMP)(?:[-_]?[A-Z0-9-]*\d|[-_][A-Z0-9]{2,})/i;
+const COMPLETE_TMP_REGEX = /^TMP-\d{6,}-[A-Z0-9]{2,}-[A-Z0-9]{1,4}-\d{5,}-\d{1,2}$/;
 const IFC_LINE_REGEX = /^\s*IFC\b/i;
 const IFC_TOKEN_REGEX = /\bIFC[-_A-Z0-9]*\b/i;
-const BIN_LOCATION_REGEX = /^[A-Z]\s*[-–—_./]?\s*\d{1,2}\s*[-–—_./]\s*[A-Z]\s*[-–—_./]\s*\d{1,2}$/i;
+const BIN_LOCATION_REGEX = /^[A-Z2]\d?\s*[-–—_./]?\s*\d{1,2}\s*[-–—_./]\s*[A-Z]\s*[-–—_./]?\s*\d{1,3}$/i;
 const DATE_TIME_REGEX =
-  /^(?:\d{1,2}:\d{2}(?::\d{2})?|\d{1,4}[/.]\d{1,2}(?:[/.]\d{2,4})?|\d{4}-\d{2}-\d{2}|\d{2}-\d{2}-\d{4})$/;
+  /^(?:\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM))?|\d{1,4}[/.]\d{1,2}(?:[/.]\d{2,4})?|\d{4}-\d{2}-\d{2}|\d{2}-\d{2}-\d{4})$/i;
+const STATUS_BAR_TOKEN_REGEX =
+  /^(?:2G|3G|4G|4G\+|5G|5G\+|H\+|LTE|VOLTE|VO\s*LTE|VOWIFI|WIFI|NR|EDGE|GPRS|SIM[12]?|BAT|BATTERY|\d{1,3}%|\d+(?:\.\d+)?\s*[KM]B\/S)$/i;
 const NOISE_HEADER_REGEX =
-  /^(QTY|PCS|WEIGHT|WT|KG|DATE|TIME|NAME|DRIVER|VEHICLE|SEAL|GATE|DOCK|ZONE|BAY|RACK|BIN|LOCATION|STATUS|PAGE|TOTAL|SL|SR|NO|MANIFEST|PICKER|LOADER|CHECKED)\b/i;
+  /^(QTY|PCS|WEIGHT|WT|KG|DATE|TIME|NAME|DRIVER|VEHICLE|SEAL|GATE|DOCK|ZONE|BAY|RACK|BIN|LOCATION|STATUS|PAGE|TOTAL|SL|SR|NO|MANIFEST|PICKER|LOADER|CHECKED|CONTAINER|CONTAINER\s*ID|CONTAINERS|LOADING|UNLOADING|UNSCANNED|DISPATCH|SHIPMENT|SUMMARY|HANDHELD|SCAN|REPORT|UID|JID|BATTERY|WIFI|VOLTE|LTE|5G|4G)\b/i;
+
+/**
+ * Fixes obvious OCR typos on container ID prefixes and interior separators/glyphs:
+ * - 1MP, IMP, 7MP, TNP, TMF, |MP, !MP, lMP -> TMP (e.g. 1MP-2145833795... -> TMP-2145833795...)
+ * - 6P, QP -> GP (e.g. 6P-1042 -> GP-1042)
+ * - 6M, QM -> GM (e.g. 6M26-BL-BC-D1231 -> GM26-BL-BC-D1231)
+ * - C8, 0B -> CB (e.g. C8-9988 -> CB-9988)
+ * - Inside container IDs: ¢/© -> C, interior dots/middle-dots between alphanumerics -> "-"
+ * Only applies when immediately followed by "-", "_", or a digit so normal text/numbers are never altered.
+ */
+export function normalizeContainerPrefixTypos(text: string): string {
+  const fixedPrefixes = text
+    .replace(/[–—]/g, '-')
+    .replace(/(^|[\s,;|()[\]{}:•])(?:[1I7l|!]MP|T[NM][PF])(?=[-_.]|\d)/gi, '$1TMP')
+    .replace(/(^|[\s,;|()[\]{}:•])(?:6P|QP)(?=[-_.]|\d)/gi, '$1GP')
+    .replace(/(^|[\s,;|()[\]{}:•])(?:6M|QM)(?=[-_.]|\d)/gi, '$1GM')
+    .replace(/(^|[\s,;|()[\]{}:•])(?:C8|0B)(?=[-_.]|\d)/gi, '$1CB');
+
+  // Fix interior OCR artifacts ONLY inside tokens that already begin with GP/GM/CB/TMP
+  return fixedPrefixes.replace(
+    /(^|[\s,;|()[\]{}:•])((?:GP|GM|CB|TMP)[-_A-Z0-9.·¢©]+)/gi,
+    (_m, lead: string, tok: string) => {
+      const repaired = tok
+        .replace(/[¢©]/g, 'C')
+        .replace(/([A-Za-z0-9])[.·]+(?=[A-Za-z0-9])/g, '$1-');
+      return `${lead}${repaired}`;
+    }
+  );
+}
 
 /**
  * Strips common OCR edge border noise (pipes, box drawing chars, quotes, brackets) from a line.
  */
 function stripEdgeNoise(line: string): string {
-  return line
-    .replace(/[–—]/g, '-')
-    .replace(/^[\s|¦[\](){}<>.,;:'"`~*•]+/, '')
-    .replace(/[\s|¦[\](){}<>.,;:'"`~*•]+$/, '')
+  return normalizeContainerPrefixTypos(line)
+    .replace(/^[\s|¦[\](){}<>.,;:'"`~*•!]+/, '')
+    .replace(/[\s|¦[\](){}<>.,;:'"`~*•!]+$/, '')
     .trim();
+}
+
+/**
+ * Returns true if the line looks like phone status bar clutter (clock, battery %, signal icons).
+ */
+function looksLikeStatusBarNoise(line: string): boolean {
+  const cleaned = stripEdgeNoise(line);
+  if (!cleaned) return true;
+  if (STATUS_BAR_TOKEN_REGEX.test(cleaned)) return true;
+  if (DATE_TIME_REGEX.test(cleaned)) return true;
+
+  const parts = cleaned.split(/\s+/).filter(Boolean);
+  if (
+    parts.length >= 2 &&
+    parts.every((p) => STATUS_BAR_TOKEN_REGEX.test(p) || DATE_TIME_REGEX.test(p))
+  ) {
+    return true;
+  }
+
+  return false;
 }
 
 /**
@@ -55,6 +106,7 @@ function looksLikePersonNameOrProse(line: string): boolean {
   const cleaned = stripEdgeNoise(line);
   if (!cleaned) return true;
   if (NOISE_HEADER_REGEX.test(cleaned)) return true;
+  if (looksLikeStatusBarNoise(cleaned)) return true;
 
   // Contains two or more alphabetic words separated by spaces and no digits -> person name / prose
   const words = cleaned.split(/\s+/).filter(Boolean);
@@ -84,14 +136,17 @@ function isContainerContinuationLine(activeIdSoFar: string, nextRawLine: string)
   const trimmed = stripEdgeNoise(nextRawLine);
   if (!trimmed) return false;
 
-  // Never merge IFC lines, person names, headers, or bin/zone locations
+  // Never merge IFC lines, person names, headers, status bar text, or bin/zone locations
   if (IFC_LINE_REGEX.test(trimmed)) return false;
   if (looksLikePersonNameOrProse(trimmed)) return false;
 
   const compact = trimmed.replace(/\s+/g, '').toUpperCase();
   if (!compact || compact.length > 28) return false;
 
-  // Never merge a brand-new container ID into the previous one
+  // Never merge status bar tokens (e.g. "5G", "4G", "84%")
+  if (STATUS_BAR_TOKEN_REGEX.test(compact)) return false;
+
+  // Never merge a brand-new container ID into the previous one (including typo-normalized prefixes)
   if (NEW_CONTAINER_LINE_REGEX.test(compact)) return false;
 
   // Never merge a bin/zone location (e.g. Z-15-A-13, A-02-G-2, M-01-A-1)
@@ -116,9 +171,13 @@ function isContainerContinuationLine(activeIdSoFar: string, nextRawLine: string)
     return true;
   }
 
-  // For TMP IDs that split mid-segment (e.g. "TMP-2167279552-CF-C" + "V-220109-1"
+  // For TMP IDs that split mid-segment (e.g. "TMP-2167279564-CF-C" + "V-220109-4"
   // or "TMP-2145833795-FMCG-X-12100" + "5-2"), accept continuation segments with digits/hyphens
   if (activeIdSoFar.startsWith('TMP')) {
+    // If TMP already looks fully complete (ends with -NNNNNN-N), do not absorb a stray bare number below it
+    if (COMPLETE_TMP_REGEX.test(activeIdSoFar) && /^\d+$/.test(compact)) {
+      return false;
+    }
     return true;
   }
 
@@ -144,7 +203,7 @@ function isContainerContinuationLine(activeIdSoFar: string, nextRawLine: string)
  * Cleans an extracted container token without altering meaningful characters, hyphens, or suffixes.
  */
 function cleanContainerToken(token: string): string {
-  return token
+  return normalizeContainerPrefixTypos(token)
     .toUpperCase()
     .replace(/[–—]/g, '-')
     .replace(/\s+/g, '')
@@ -248,9 +307,10 @@ export function extractContainerIdsDetailed(rawTexts: string[]): ContainerExtrac
     for (let i = 0; i < rawLines.length; i++) {
       let current = stripEdgeNoise(rawLines[i]);
       if (!current) continue;
+      if (looksLikeStatusBarNoise(current)) continue;
 
       // Check if current line ends with a GP / GM / CB / TMP token (possibly ending in "-")
-      const tailMatch = current.match(/(?:^|[\s,;|()[\]{}])((?:GP|GM|CB|TMP)[-_A-Z0-9]+)\s*$/i);
+      const tailMatch = current.match(/(?:^|[\s,;|()[\]{}:])((?:GP|GM|CB|TMP)[-_A-Z0-9]+)\s*$/i);
       if (tailMatch) {
         let activeCandidate = tailMatch[1].toUpperCase();
         let merges = 0;
@@ -274,9 +334,10 @@ export function extractContainerIdsDetailed(rawTexts: string[]): ContainerExtrac
     // Step 2: Tokenize merged lines and validate / clean / deduplicate
     for (const line of mergedLines) {
       if (IFC_LINE_REGEX.test(line)) continue;
+      if (looksLikeStatusBarNoise(line)) continue;
       if (BIN_LOCATION_REGEX.test(line.replace(/\s+/g, ''))) continue;
 
-      const tokens = line.split(/[\s,;|()[\]{}]+/).filter(Boolean);
+      const tokens = line.split(/[\s,;|()[\]{}:]+/).filter(Boolean);
 
       for (let t = 0; t < tokens.length; t++) {
         const rawTok = tokens[t];
