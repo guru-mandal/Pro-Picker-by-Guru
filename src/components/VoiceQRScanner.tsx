@@ -33,7 +33,8 @@ interface SpeechRecognitionAlternativeLike {
 }
 interface SpeechRecognitionResultLike {
   isFinal: boolean;
-  0: SpeechRecognitionAlternativeLike;
+  length: number;
+  [index: number]: SpeechRecognitionAlternativeLike;
 }
 interface SpeechRecognitionEventLike {
   results: ArrayLike<SpeechRecognitionResultLike>;
@@ -62,8 +63,6 @@ type VoiceResultState =
       suggestions: ProductRecord[];
     };
 
-const SAMPLE_COMMANDS = ['A 02 G 2', 'M 02 A 1', '1 4 time zero 148', '3time 1'];
-
 export const VoiceQRScanner: React.FC<VoiceQRScannerProps> = ({
   currentLocation,
   onDetectedLocation,
@@ -84,6 +83,29 @@ export const VoiceQRScanner: React.FC<VoiceQRScannerProps> = ({
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const micPermissionGrantedRef = useRef(false);
   const requestingPermissionRef = useRef(false);
+  const latestHeardRef = useRef<string[]>([]);
+  const evaluatedFinalRef = useRef(false);
+
+  const isRepeatPhrase = (text: string) =>
+    /(?:\d+\s*(?:times?|baar|bar|बार|टाइम्स?|x|\*|×)|\b(?:times?|baar|bar|बार|टाइम्स?|into|double|doble|dubble|dabal|dubal|dabble|डबल|triple|tripple|tripal|trible|ट्रिपल|quadruple)\b|\*|×)/i.test(
+      text
+    );
+
+  const pickBestTranscriptCandidate = (candidates: string[]): string => {
+    const unique = Array.from(new Set(candidates.map((c) => c.trim()).filter(Boolean)));
+    if (unique.length <= 1) return unique[0] || '';
+    // Prefer an alternative that cleanly parses as a location or SKU/EAN (especially with repeat words)
+    for (const c of unique) {
+      if (isRepeatPhrase(c) && parseVoiceSkuOrEan(c)) return c;
+    }
+    for (const c of unique) {
+      if (!/^(sku|ean|barcode|bar\s+code)\b/i.test(c) && parseVoiceLocation(c).valid) return c;
+    }
+    for (const c of unique) {
+      if (parseVoiceSkuOrEan(c)) return c;
+    }
+    return unique[0];
+  };
 
   const handleEvaluatePhrase = async (phrase: string) => {
     const cleaned = phrase.trim();
@@ -92,10 +114,7 @@ export const VoiceQRScanner: React.FC<VoiceQRScannerProps> = ({
     if (!cleaned) return;
 
     const startsWithSkuKeyword = /^(sku|ean|barcode|bar\s+code)\b/i.test(cleaned);
-    const hasRepeatMultiplier =
-      /(?:\d+\s*(?:times?|baar|bar|बार|x)\b|\b(?:times?|baar|bar|बार|double|triple|quadruple)\b)/i.test(
-        cleaned
-      );
+    const hasRepeatMultiplier = isRepeatPhrase(cleaned);
 
     // 1. Existing warehouse location recognition (skip if explicitly SKU/EAN or repeat-digit spoken)
     if (!startsWithSkuKeyword && !hasRepeatMultiplier) {
@@ -229,17 +248,52 @@ export const VoiceQRScanner: React.FC<VoiceQRScannerProps> = ({
       rec.continuous = false;
       rec.maxAlternatives = 3;
 
+      latestHeardRef.current = [];
+      evaluatedFinalRef.current = false;
+
       rec.onresult = (event) => {
-        let latest = '';
+        const primaryParts: string[] = [];
+        const altCandidates: string[] = [];
         let isFinal = false;
+
         for (let i = 0; i < event.results.length; i++) {
-          latest += event.results[i][0].transcript + ' ';
-          if (event.results[i].isFinal) isFinal = true;
+          const res = event.results[i];
+          if (res[0]?.transcript) {
+            primaryParts.push(res[0].transcript);
+          }
+          if (res.isFinal) {
+            isFinal = true;
+          }
         }
-        const cleaned = latest.trim();
-        setTranscript(cleaned);
-        if (isFinal && cleaned) {
-          void handleEvaluatePhrase(cleaned);
+
+        const primaryFull = primaryParts.join(' ').trim();
+        if (primaryFull) {
+          altCandidates.push(primaryFull);
+        }
+
+        // Collect alternative transcriptions from the latest result segment (helps when Android STT mishears "4 time zero")
+        const lastRes = event.results[event.results.length - 1];
+        if (lastRes && lastRes.length > 1) {
+          const prefix = primaryParts.slice(0, -1).join(' ').trim();
+          for (let a = 1; a < lastRes.length; a++) {
+            const altText = lastRes[a]?.transcript?.trim();
+            if (altText) {
+              altCandidates.push(prefix ? `${prefix} ${altText}` : altText);
+            }
+          }
+        }
+
+        if (altCandidates.length > 0) {
+          latestHeardRef.current = altCandidates;
+          setTranscript(primaryFull || altCandidates[0]);
+        }
+
+        if (isFinal && altCandidates.length > 0) {
+          evaluatedFinalRef.current = true;
+          const best = pickBestTranscriptCandidate(altCandidates);
+          if (best) {
+            void handleEvaluatePhrase(best);
+          }
         }
       };
 
@@ -255,6 +309,14 @@ export const VoiceQRScanner: React.FC<VoiceQRScannerProps> = ({
 
       rec.onend = () => {
         setListening(false);
+        // Android WebView SpeechRecognition sometimes ends with interim results only — evaluate them cleanly!
+        if (!evaluatedFinalRef.current && latestHeardRef.current.length > 0) {
+          evaluatedFinalRef.current = true;
+          const best = pickBestTranscriptCandidate(latestHeardRef.current);
+          if (best) {
+            void handleEvaluatePhrase(best);
+          }
+        }
       };
 
       recognitionRef.current = rec;
@@ -473,23 +535,6 @@ export const VoiceQRScanner: React.FC<VoiceQRScannerProps> = ({
             Go
           </button>
         </form>
-
-        {/* Sample Command Chips */}
-        <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-          {SAMPLE_COMMANDS.map((cmd) => (
-            <button
-              key={cmd}
-              type="button"
-              onClick={() => {
-                setManualPhrase(cmd);
-                void handleEvaluatePhrase(cmd);
-              }}
-              className="rounded-lg border border-sky-100 bg-sky-50/70 hover:bg-sky-100/70 hover:border-sky-200 px-3 py-1.5 font-mono text-xs font-medium text-sky-900 transition-colors min-h-[36px]"
-            >
-              {cmd}
-            </button>
-          ))}
-        </div>
       </section>
     </div>
   );

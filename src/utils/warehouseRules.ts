@@ -452,7 +452,7 @@ export function parseVoiceLocation(
 
 const SPOKEN_SINGLE_DIGIT: Record<string, string> = {
   // English (including plurals spoken with "times", e.g. "4 times zeros")
-  '0': '0', zero: '0', zeros: '0', zeroes: '0', oh: '0', ohs: '0', o: '0',
+  '0': '0', zero: '0', zeros: '0', zeroes: '0', oh: '0', ohs: '0', o: '0', jiro: '0', jeero: '0',
   '1': '1', one: '1', ones: '1', won: '1',
   '2': '2', two: '2', twos: '2', to: '2', too: '2', tu: '2',
   '3': '3', three: '3', threes: '3', tree: '3', free: '3',
@@ -474,16 +474,54 @@ const SPOKEN_SINGLE_DIGIT: Record<string, string> = {
   aath: '8', ath: '8',
   nau: '9', nao: '9',
   // Hindi Devanagari
-  'शून्य': '0', 'एक': '1', 'दो': '2', 'तीन': '3', 'चार': '4',
+  'शून्य': '0', 'जीरो': '0', 'ज़ीरो': '0', 'जिरो': '0', 'ज़िरो': '0',
+  'एक': '1', 'दो': '2', 'तीन': '3', 'चार': '4',
   'पांच': '5', 'पाँच': '5', 'छह': '6', 'छ': '6', 'सात': '7', 'आठ': '8', 'नौ': '9',
 };
 
-const REPEAT_CONNECTOR_WORDS = new Set(['time', 'times', 'x', 'bar', 'baar', 'बार']);
+const REPEAT_CONNECTOR_WORDS = new Set([
+  'time',
+  'times',
+  'tim',
+  'taim',
+  'x',
+  '*',
+  '×',
+  'into',
+  'bar',
+  'baar',
+  'बार',
+  'टाइम',
+  'टाइम्स',
+]);
 
 const WORD_MULTIPLIERS: Record<string, number> = {
   double: 2,
+  doble: 2,
+  dubble: 2,
+  dabal: 2,
+  dubal: 2,
+  dabble: 2,
+  'डबल': 2,
   triple: 3,
+  tripple: 3,
+  tripal: 3,
+  trible: 3,
+  'ट्रिपल': 3,
   quadruple: 4,
+  quad: 4,
+};
+
+const ORDINAL_REPEAT_WORDS: Record<string, number> = {
+  second: 2,
+  third: 3,
+  fourth: 4,
+  fifth: 5,
+  sixth: 6,
+  seventh: 7,
+  eighth: 8,
+  ninth: 9,
+  tenth: 10,
 };
 
 const SKU_TRIGGER_WORDS = new Set([
@@ -494,44 +532,59 @@ const SKU_TRIGGER_WORDS = new Set([
 
 const SKU_HYPHEN_WORDS = new Set(['dash', 'hyphen', 'minus']);
 
+const REPEAT_PHRASE_REGEX =
+  /(?:times?|baar|bar|बार|टाइम|टाइम्स|double|doble|dubble|dabal|dubal|dabble|डबल|triple|tripple|tripal|trible|ट्रिपल|quadruple|\*|×|\binto\b|\d+x\b)/i;
+
 export interface ParsedVoiceSkuResult {
   code: string;
   explicitSkuTrigger: boolean;
 }
 
 /**
- * Splits glued repeat tokens like "3time", "4times", "14time", "3time1", "5x"
+ * Splits glued repeat tokens like "3time", "4times", "14time", "3time1", "4*0", "14*0", "5x", "4-time"
  * into separate tokens so repeat expansion handles both spaced and glued STT output.
  */
 function expandGluedRepeatTokens(tokens: string[]): string[] {
   const out: string[] = [];
-  for (const tok of tokens) {
-    // e.g. "3time1", "4times0", "2bar0"
-    const fullGlued = tok.match(/^(\d+)(times?|baar|bar|बार)(\d+)$/i);
-    if (fullGlued) {
-      out.push(fullGlued[1], fullGlued[2], fullGlued[3]);
-      continue;
+  for (const rawTok of tokens) {
+    // Split hyphens glued onto repeat words (e.g. "4-time", "four-times", "double-zero")
+    const subTokens = REPEAT_PHRASE_REGEX.test(rawTok) && rawTok.includes('-')
+      ? rawTok.split('-').filter(Boolean)
+      : [rawTok];
+
+    for (const tok of subTokens) {
+      // e.g. "3time1", "4times0", "14*0", "4×0", "3x1", "2bar0", "4thtime0"
+      const fullGlued = tok.match(
+        /^(\d+(?:st|nd|rd|th)?)(times?|baar|bar|बार|टाइम्स?|x|\*|×)(\d+)$/i
+      );
+      if (fullGlued) {
+        out.push(fullGlued[1], fullGlued[2], fullGlued[3]);
+        continue;
+      }
+      // e.g. "3time", "4times", "14time", "4*", "5x", "3baar", "4thtime"
+      const leftGlued = tok.match(
+        /^(\d+(?:st|nd|rd|th)?)(times?|baar|bar|बार|टाइम्स?|x|\*|×)$/i
+      );
+      if (leftGlued) {
+        out.push(leftGlued[1], leftGlued[2]);
+        continue;
+      }
+      // e.g. "time0", "times1", "*0", "×1"
+      const rightGlued = tok.match(/^(times?|baar|bar|बार|टाइम्स?|\*|×)(\d+)$/i);
+      if (rightGlued) {
+        out.push(rightGlued[1], rightGlued[2]);
+        continue;
+      }
+      out.push(tok);
     }
-    // e.g. "3time", "4times", "14time", "5x", "3baar"
-    const leftGlued = tok.match(/^(\d+)(times?|baar|bar|बार|x)$/i);
-    if (leftGlued) {
-      out.push(leftGlued[1], leftGlued[2]);
-      continue;
-    }
-    // e.g. "time0", "times1"
-    const rightGlued = tok.match(/^(times?|baar|bar|बार)(\d+)$/i);
-    if (rightGlued) {
-      out.push(rightGlued[1], rightGlued[2]);
-      continue;
-    }
-    out.push(tok);
   }
   return out;
 }
 
 /**
- * Resolves a spoken repeat count token before "time(s) / bar / baar".
- * Also handles Android SpeechRecognition merging a preceding digit with the count:
+ * Resolves a spoken repeat count token before "time(s) / * / bar / baar".
+ * Handles single digits ("4"), ordinals ("4th", "fourth"), number words ("four", "char"),
+ * and Android SpeechRecognition merging a preceding digit with the count:
  * e.g. "1 4 time zero" transcribed as "14 time zero" -> prefixDigits: "1", count: 4!
  */
 function parseRepeatCountToken(
@@ -539,21 +592,29 @@ function parseRepeatCountToken(
 ): { prefixDigits: string; count: number } | null {
   const lower = token.toLowerCase();
 
-  if (/^\d+$/.test(token)) {
-    if (token.length === 1) {
-      const n = parseInt(token, 10);
+  // Strip English ordinal suffixes on digits (e.g. "4th" -> "4", "3rd" -> "3", "14th" -> "14")
+  const ordinalDigitMatch = lower.match(/^(\d+)(?:st|nd|rd|th)$/);
+  const numericToken = ordinalDigitMatch ? ordinalDigitMatch[1] : token;
+
+  if (/^\d+$/.test(numericToken)) {
+    if (numericToken.length === 1) {
+      const n = parseInt(numericToken, 10);
       return n >= 1 && n <= 9 ? { prefixDigits: '', count: n } : null;
     }
-    // Multi-digit token before "time(s)" (e.g. "14 time zero" from "1 4 time zero", or "8903 time 0")
-    const lastDigit = parseInt(token[token.length - 1], 10);
+    // Multi-digit token before "time(s)" (e.g. "14 time zero" from "1 4 time zero", "23 time 1" from "2 3 time 1")
+    const lastDigit = parseInt(numericToken[numericToken.length - 1], 10);
     if (lastDigit >= 2 && lastDigit <= 9) {
-      return { prefixDigits: token.slice(0, -1), count: lastDigit };
+      return { prefixDigits: numericToken.slice(0, -1), count: lastDigit };
     }
-    const asNum = parseInt(token, 10);
+    const asNum = parseInt(numericToken, 10);
     if (asNum >= 1 && asNum <= 12) {
       return { prefixDigits: '', count: asNum };
     }
     return null;
+  }
+
+  if (ORDINAL_REPEAT_WORDS[lower] !== undefined) {
+    return { prefixDigits: '', count: ORDINAL_REPEAT_WORDS[lower] };
   }
 
   const wordNum = WORD_TO_NUMBER[lower];
@@ -565,8 +626,8 @@ function parseRepeatCountToken(
 }
 
 /**
- * Resolves the target repeated character (and any trailing digits merged by STT, e.g. "0148")
- * after "N time(s) ...".
+ * Resolves the target repeated character (and any trailing digits merged by STT, e.g. "0148" or "1482")
+ * after "N time(s) ..." or "double/triple ...".
  */
 function parseRepeatTargetToken(
   token: string
@@ -576,7 +637,7 @@ function parseRepeatTargetToken(
   if (mapped !== undefined) {
     return { char: mapped, trailing: '' };
   }
-  // STT sometimes glues the repeated digit with the next digits, e.g. "1 4 time 0148"
+  // STT sometimes glues the repeated digit with the next digits, e.g. "1 4 time 0148" or "2 triple 1482"
   if (/^\d{2,}$/.test(token)) {
     return { char: token[0], trailing: token.slice(1) };
   }
@@ -590,22 +651,21 @@ function parseRepeatTargetToken(
  * Extracts a spoken or typed SKU / EAN barcode string while strictly preserving
  * leading zeros, hyphens, and alphanumeric characters (never casts to Number).
  * Examples:
+ * - "1 4 time zero" -> "10000"
  * - "1 4 time zero 148" -> "10000148"
  * - "14 time zero 148" -> "10000148"
- * - "2 time 0" -> "00"
- * - "3time 1" -> "111"
- * - "5 time 4" -> "44444"
- * - "6 time 8" -> "888888"
- * - "SKU double zero 4 5" -> "0045"
- * - "EAN 8901234567890" -> "8901234567890"
+ * - "1 doble zero doble zero 148" -> "10000148"
+ * - "2 triple 1 482" -> "2111482"
+ * - "2 3 time 1 482" -> "2111482"
+ * - "2 time 0" -> "00", "3time 1" -> "111", "5 time 4" -> "44444", "6 time 8" -> "888888"
  */
 export function parseVoiceSkuOrEan(transcript: string): ParsedVoiceSkuResult | null {
   const raw = normalizeDevanagariDigits(transcript.trim());
   if (!raw) return null;
 
-  // Direct single-token SKU/EAN (unless it's a glued repeat like "3time1")
+  // Direct single-token SKU/EAN (skip shortcut if phrase contains any repeat multiplier!)
   if (
-    !/^\d+(?:times?|baar|bar|बार)\d+$/i.test(raw) &&
+    !REPEAT_PHRASE_REGEX.test(raw) &&
     /^[A-Za-z0-9][A-Za-z0-9._-]{2,}$/.test(raw) &&
     /\d/.test(raw)
   ) {
@@ -642,7 +702,12 @@ export function parseVoiceSkuOrEan(transcript: string): ParsedVoiceSkuResult | n
   if (tokens.length === 0) return null;
 
   // If a single remaining alphanumeric token contains digits, preserve exact characters
-  if (tokens.length === 1 && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(tokens[0]) && /\d/.test(tokens[0])) {
+  if (
+    tokens.length === 1 &&
+    !REPEAT_PHRASE_REGEX.test(tokens[0]) &&
+    /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(tokens[0]) &&
+    /\d/.test(tokens[0])
+  ) {
     return { code: tokens[0], explicitSkuTrigger };
   }
 
@@ -655,8 +720,8 @@ export function parseVoiceSkuOrEan(transcript: string): ParsedVoiceSkuResult | n
     const orig = tokens[i];
     const lower = orig.toLowerCase();
 
-    // 1. Handle "N time(s) <digit>" / "N bar <digit>" / "N x <digit>" multipliers
-    //    e.g. "4 time zero" -> "0000", "3time 1" -> "111", "5 time 4" -> "44444", "6 time 8" -> "888888"
+    // 1. Handle "N time(s) <digit>" / "N * <digit>" / "N bar <digit>" / "N x <digit>" multipliers
+    //    e.g. "1 4 time zero 148" -> "10000148", "2 3 time 1 482" -> "2111482", "5 time 4" -> "44444"
     if (
       i + 2 < tokens.length &&
       REPEAT_CONNECTOR_WORDS.has(tokens[i + 1].toLowerCase())
@@ -676,7 +741,8 @@ export function parseVoiceSkuOrEan(transcript: string): ParsedVoiceSkuResult | n
       }
     }
 
-    // 2. Handle "double X" / "triple X" / "quadruple X" spoken multipliers (e.g. "double zero" -> "00")
+    // 2. Handle "double/doble X" / "triple/tripple X" / "quadruple X" spoken multipliers
+    //    e.g. "1 doble zero doble zero 148" -> "10000148", "2 triple 1 482" -> "2111482"
     const wordMult = WORD_MULTIPLIERS[lower];
     if (wordMult !== undefined && i + 1 < tokens.length) {
       const targetInfo = parseRepeatTargetToken(tokens[i + 1]);
@@ -697,7 +763,7 @@ export function parseVoiceSkuOrEan(transcript: string): ParsedVoiceSkuResult | n
       continue;
     }
 
-    // Raw digits chunk (e.g. "0012", "8901", "45") — preserve exact string including leading zeros
+    // Raw digits chunk (e.g. "0012", "8901", "148") — preserve exact string including leading zeros
     if (/^\d+$/.test(orig)) {
       parts.push(orig);
       matchedCodeTokens++;
